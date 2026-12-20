@@ -27,7 +27,7 @@ internal sealed class Switch
         Index=index;
         Bounds=bounds;
         value=initial;
-        Name=index==3?"Расположение в трее":index==2?"Автозапуск":"Показывать в трее — "+Tray.Names[index];
+        Name=index==3?"Расположение в трее":index==2?"Автозапуск":"Показывать в трее — "+Tray.Kinds[index];
     }
     internal void Paint(Graphics g,bool light,bool focused)
     {

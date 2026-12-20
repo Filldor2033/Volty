@@ -6,6 +6,7 @@ using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
 using Accessibility;
+using Node=WindowsBattery.Node;
 
 class Tests
 {
@@ -167,10 +168,52 @@ class Tests
     }
     static byte[] Packet(string hex) { return hex.Split('-').Select(s=>Convert.ToByte(s,16)).ToArray(); }
 
+    static void CheckWindowsBatteries()
+    {
+        var m=Guid.NewGuid();
+        var k=Guid.NewGuid();
+        var nodes=new[]{
+            new Node {Id=m,Container=true,Online=true,Name="Test Mouse",Categories="Input.Mouse"},
+            new Node {Id=m,Online=true,Level=0},
+            new Node {Id=k,Online=true,Kinds=2,Name="Test Keyboard"},
+            new Node {Id=k,Online=true,Level=100,Charge=1}
+        };
+        var readings=new Reading[2];
+        WindowsBattery.Merge(readings,nodes.Reverse());
+        Check(readings[0].Name=="Test Mouse" && readings[0].Level==0 && !readings[0].ChargeState.HasValue);
+        Check(readings[1].Name=="Test Keyboard" && readings[1].Level==100 && readings[1].Charging);
+        var direct=new Reading(45,false,"Receiver");
+        readings[0]=direct;
+        WindowsBattery.Merge(readings,nodes);
+        Check(readings[0]==direct);
+        nodes[0].Online=false;
+        nodes[3].Level=101;
+        readings=new Reading[2];
+        WindowsBattery.Merge(readings,nodes);
+        Check(readings.All(r=>r==null));
+        WindowsBattery.Merge(readings,new[]{
+            new Node {Id=Guid.NewGuid(),Online=true,Level=50,Categories="Audio",Kinds=1},
+            new Node {Id=Guid.NewGuid(),Online=true,Level=50,Categories="Input.Gaming.Gamepad",Kinds=2},
+            new Node {Id=Guid.NewGuid(),Online=true,Level=50,Kinds=3},
+            new Node {Id=Guid.NewGuid(),Online=true,Level=50},
+            new Node {Id=Guid.NewGuid(),Online=true,Kinds=1},
+            new Node {Id=Guid.Empty,Online=true,Kinds=1,Level=1},
+            new Node {Id=m,Online=true,Level=21,Kinds=2},
+            new Node {Id=m,Online=true,Level=40,Kinds=2}
+        });
+        Check(readings.All(r=>r==null));
+        WindowsBattery.Merge(readings,new[]{
+            new Node {Id=m,Online=true,Level=36,Charge=2,Kinds=3,Primary="Input.Mouse",Name="MX\nTest"}
+        });
+        Check(readings[0].Name=="MXTest" && !readings[0].ChargeState.HasValue && readings[1]==null);
+        Console.WriteLine("Windows battery matching tests passed");
+    }
+
     [STAThread]
     static void Main(string[] args)
     {
         Tray.SetProcessDPIAware();
+        CheckWindowsBatteries();
         byte[] mouse = Packet("11-06-37-38-50-41-1C-05-05-00-09-54-00-54-00-00-00-00-00-00-00");
         for (int i=1;i<mouse.Length;i++) mouse[i]^=255;
         Check(Batteries.ParseMouse(mouse).Level==84);
@@ -190,6 +233,10 @@ class Tests
         Console.WriteLine("Parser tests passed");
         if(args.Contains("live"))
         {
+            var nodes=WindowsBattery.Enumerate();
+            var detected=new Reading[2];
+            WindowsBattery.Merge(detected,nodes);
+            Console.WriteLine("Windows battery readings for active mice and keyboards: "+detected.Count(r=>r!=null));
             for (int i=0;i<5;i++)
             {
                 var values=Batteries.Scan();
@@ -247,9 +294,9 @@ class Tests
                     mouseUp.Invoke(strip,new object[]{new MouseEventArgs(MouseButtons.Left,n,10,10,0)});
                     Check(tray.Window==null && !tray.Menu.Visible);
                 }
-                tray.Apply(new[]{new Reading(84,false),new Reading(12,false)},DateTime.Now);
+                tray.Apply(new[]{new Reading(84,null,"Example Mouse"),new Reading(12,false,"Example Keyboard")},DateTime.Now);
                 Check(strip.Text=="Volty" && tray.Menu.AccessibleName=="Volty");
-                Check(strip.Tip.StartsWith("Volty\nType 84") && strip.Tip.EndsWith("84%"));
+                Check(strip.Tip.StartsWith("Volty\nExample Keyboard") && strip.Tip.EndsWith("Example Mouse • 84%"));
                 Application.DoEvents();
                 for(int x=2;x<strip.Width;x+=4)
                     Check(WindowFromPoint(strip.PointToScreen(new Point(x,strip.Height/2)))==strip.Handle);
@@ -305,7 +352,7 @@ class Tests
                 while(DateTime.UtcNow<stable) {Application.DoEvents();Thread.Sleep(30);}
                 Check(strip.Visible && IsInline(strip));
                 CheckOrder(strip);
-                tray.Apply(new[]{new Reading(84,true),new Reading(10,true)},DateTime.Now);
+                tray.Apply(new[]{new Reading(84,true,Batteries.MouseName),new Reading(10,true,Batteries.KeyboardName)},DateTime.Now);
                 tray.Window.Theme.PerformClick();
                 tray.Window.Refresh();
                 tray.Window.Theme.PerformClick();
@@ -439,10 +486,11 @@ class Tests
                     Check(tray.Mask==3 && IsInline(strip));
                 }
                 CheckOrder(strip);
-                s[0].Checked=false; Check(tray.Mask==2 && !strip.Tip.Contains("MCHOSE"));
+                tray.Apply(new[]{new Reading(55,null,"Test Mouse"),new Reading(50,null,"Test Keyboard")},DateTime.Now);
+                s[0].Checked=false; Check(tray.Mask==2 && !strip.Tip.Contains("Test Mouse"));
                 s[1].Checked=false; Check(tray.Mask==0 && strip.Visible);
                 Check(strip.Tip=="Volty • Настройки");
-                s[0].Checked=true; Check(tray.Mask==1 && strip.Tip.Contains("MCHOSE") && !strip.Tip.Contains("Type 84"));
+                s[0].Checked=true; Check(tray.Mask==1 && strip.Tip.Contains("Test Mouse") && !strip.Tip.Contains("Test Keyboard"));
                 tray.Window.Placement.Checked=false;
                 tray.Window.CloseButton.PerformClick();
                 Check(tray.Window.IsDisposed);
@@ -456,7 +504,7 @@ class Tests
                 tray.Apply(new Reading[2],DateTime.Now.AddMinutes(6));
                 Check(tray.Last[0]==null && tray.Last[1]==null);
             }
-            using(var tray=new Tray(file)) Check(tray.Mask==1 && !tray.Inline && !tray.Strip.Tip.Contains("Type 84"));
+            using(var tray=new Tray(file)) Check(tray.Mask==1 && !tray.Inline && tray.Strip.Tip.Contains("Мышь") && !tray.Strip.Tip.Contains("Клавиатура"));
             Console.WriteLine("Tray right edge before/after "+original+" / "+TrayEdge());
             Check(TrayEdge()==original);
             Console.WriteLine("Tray and persistence tests passed");

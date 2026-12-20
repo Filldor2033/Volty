@@ -6,39 +6,48 @@ using System.Linq;
 internal sealed class Reading
 {
     internal readonly int Level;
-    internal readonly bool Charging;
+    internal readonly bool? ChargeState;
+    internal bool Charging { get {return ChargeState==true;} }
+    internal readonly string Name;
     internal readonly DateTime At = DateTime.Now;
-    internal Reading(int level, bool charging) { Level = level; Charging = charging; }
+    internal Reading(int level, bool? charging, string name=null)
+    {
+        Level=level;
+        ChargeState=charging;
+        Name=name;
+    }
 }
 
 internal static class Batteries
 {
+    internal const string MouseName="MCHOSE K7 Ultra", KeyboardName="Type 84 Magnetic Pro BL";
     // Match the model as well as the shared receiver ID and vendor collection.
     internal static Reading[] Scan()
     {
         var result = new Reading[2];
         Hid[] devices;
         try { devices = Hid.Devices().ToArray(); }
-        catch (IOException) { return result; }
+        catch (IOException) { devices=new Hid[0]; }
         foreach (var d in devices)
         {
             try
             {
                 if (d.Page == 0xff01 && d.Usage == 1 && d.Feature >= 21 &&
-                    d.Name.Equals("MCHOSE K7 Ultra",StringComparison.OrdinalIgnoreCase) &&
+                    d.Name.Equals(MouseName,StringComparison.OrdinalIgnoreCase) &&
                     (d.Path.IndexOf("vid_5253",StringComparison.OrdinalIgnoreCase)>=0 ||
                      d.Path.IndexOf("vid_3837",StringComparison.OrdinalIgnoreCase)>=0))
                     result[0] = result[0] ?? Mouse(d);
                 if (d.Page == 0xff60 && d.Usage == 0x61 && d.Input == 33 && d.Output == 33 &&
-                    d.Name.Equals("Type 84 Magnetic Pro BL 2.4G",StringComparison.OrdinalIgnoreCase) &&
+                    d.Name.Equals(KeyboardName+" 2.4G",StringComparison.OrdinalIgnoreCase) &&
                     d.Path.IndexOf("vid_0c45&pid_fefe&mi_03",StringComparison.OrdinalIgnoreCase)>=0)
-                    result[1] = Keyboard(d);
+                    result[1] = result[1] ?? Keyboard(d);
             }
             catch (IOException) {}
             catch (UnauthorizedAccessException) {}
             catch (OperationCanceledException) {}
             catch (ArgumentException) {}
         }
+        if(result[0]==null || result[1]==null) WindowsBattery.Fill(result);
         return result;
     }
 
@@ -73,7 +82,7 @@ internal static class Batteries
         for (int i=1;i<b.Length;i++) b[i] ^= 0xff;
         if (BitConverter.ToUInt16(b,2)!=0x3837 || BitConverter.ToUInt16(b,4)!=0x4150 ||
             (b[10]&8)==0 || b[11]>100) return null;
-        return new Reading(b[11],b[12]==1);
+        return new Reading(b[11],b[12]==1,MouseName);
     }
 
     // Sonix GET_DEVICE_INFO, request 20 bytes via the 32-byte command channel.
@@ -108,6 +117,6 @@ internal static class Batteries
         if (b.Length!=33 || b[0]!=0 || b[1]!=0x55 || b[2]!=0x10 || b[3]!=20 ||
             BitConverter.ToUInt16(b,13)!=0x0c45 || BitConverter.ToUInt16(b,15)!=0x80d6 ||
             b[26]>100) return null;
-        return new Reading(b[26], b[27]==1);
+        return new Reading(b[26], b[27]==1,KeyboardName);
     }
 }

@@ -233,9 +233,17 @@ internal sealed class Settings : Form
         }
         Art.Device(g,index,x+22,111,tint,Light);
         if(charging) Art.ChargeBadge(g,x+(index==1?95:67),154,Ink,Card);
-        Label(g,Tray.Names[index],x+19,177,16,Ink,true);
+        using(var font=new Font("Segoe UI",16,FontStyle.Bold,GraphicsUnit.Pixel))
+        using(var brush=new SolidBrush(Ink))
+        using(var fmt=new StringFormat(StringFormat.GenericTypographic))
+        {
+            fmt.FormatFlags=StringFormatFlags.NoWrap;
+            fmt.Trimming=StringTrimming.EllipsisCharacter;
+            g.DrawString(owner.DeviceName(index),font,brush,new RectangleF(x+19,177,204,25),fmt);
+        }
         string state=r==null ? (owner.Busy?"Проверяем…":"Нет данных") :
-            stale ? "На "+r.At.ToString("HH:mm") : r.Charging ? "Заряжается" : r.Level<=15?"Низкий заряд":"От батареи";
+            stale ? "На "+r.At.ToString("HH:mm") : r.Charging ? "Заряжается" :
+            r.Level<=15?"Низкий заряд":r.ChargeState.HasValue?"От батареи":"Из Windows";
         var tone=r==null || stale?Muted:r.Level<=15 && !r.Charging?(Light?Color.FromArgb(181,72,8):Art.Low):accent;
         Label(g,r==null?"—":r.Level+"%",x+18,202,30,tone,true);
         if(charging)

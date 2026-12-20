@@ -10,12 +10,17 @@ using System.Reflection;
 [assembly: AssemblyTitle(Tray.AppName)]
 [assembly: AssemblyProduct(Tray.AppName)]
 [assembly: AssemblyDescription("Заряд беспроводных устройств в трее Windows")]
-[assembly: AssemblyVersion("1.3.9.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
 
 internal sealed class Tray : ApplicationContext
 {
     internal const string AppName="Volty";
-    internal static readonly string[] Names={"MCHOSE K7 Ultra","Type 84 Magnetic Pro BL"};
+    internal static readonly string[] Kinds={"Мышь","Клавиатура"};
+    internal string DeviceName(int index)
+    {
+        var r=Last[index];
+        return r==null || string.IsNullOrWhiteSpace(r.Name) ? Kinds[index] : r.Name;
+    }
     internal readonly Reading[] Last=new Reading[2];
     internal readonly bool[] Stale=new bool[2];
     internal int Mask { get; private set; }
@@ -115,7 +120,7 @@ internal sealed class Tray : ApplicationContext
         {
             if ((Mask&(1<<i))==0) continue;
             Reading r=Last[i];
-            string text=Names[i]+" • ";
+            string text=DeviceName(i)+" • ";
             if(r==null) text+=CheckedAt==DateTime.MinValue?"Проверяем…":"Нет данных";
             else
             {
