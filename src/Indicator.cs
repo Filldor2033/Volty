@@ -25,6 +25,7 @@ internal sealed class Indicator : Form
     readonly NotifyIcon compact;
     readonly Icon mark;
     bool hover,light,keysLight,mouseLight,aligning,realign,closing;
+    Rectangle shellHighlight;
     float scale=1;
     Rectangle lastTray, lastArea;
     DateTime recheck;
@@ -193,9 +194,13 @@ internal sealed class Indicator : Form
         const int DeviceChange=0x0219, DevNodesChanged=7;
         if(m.Msg==TrayCell.Callback)
         {
-            const int RightButtonUp=0x205;
-            if(!closing && slots!=null && slots.ContainsId(m.WParam.ToInt64()) &&
-               m.LParam==new IntPtr(RightButtonUp)) ShowMenu(Cursor.Position);
+            const int RightButtonUp=0x205, MouseMove=0x200;
+            if(!closing && slots!=null && slots.ContainsId(m.WParam.ToInt64()))
+            {
+                if(m.LParam==new IntPtr(RightButtonUp)) ShowMenu(Cursor.Position);
+                else if(m.LParam==new IntPtr(MouseMove) && !aligning && Visible)
+                    UpdateHover(Cursor.Position,Environment.TickCount);
+            }
             return;
         }
         if(m.Msg==DeviceChange && m.WParam==new IntPtr(DevNodesChanged) && !closing && owner!=null)
@@ -219,8 +224,14 @@ internal sealed class Indicator : Form
         if(!Visible && !closing)
         {
             hover=false;
+            shellHighlight=Rectangle.Empty;
             hint.Hide();
         }
+    }
+    internal static Rectangle HighlightAt(int x,int width,int height,int cell,int margin)
+    {
+        if(x<0 || x>=width || cell<=2*margin || width%cell!=0) return Rectangle.Empty;
+        return new Rectangle(x/cell*cell+margin,0,cell-2*margin,height);
     }
     internal void UpdateHover(Point p,int now)
     {
@@ -230,7 +241,13 @@ internal sealed class Indicator : Form
         IntPtr hit=inside?WindowFromPoint(p):IntPtr.Zero;
         bool shell=inside && InTray && GetAncestor(hit,2)==watchedBar;
         inside=inside && (hit==Handle || shell);
-        if(hover!=inside) { hover=inside; PaintLayer(); }
+        var highlight=shell ? HighlightAt(p.X-Left,Width,Height,slots.CellWidth,Px(1)) : Rectangle.Empty;
+        if(hover!=inside || shellHighlight!=highlight)
+        {
+            hover=inside;
+            shellHighlight=highlight;
+            PaintLayer();
+        }
         if(inside && !shell) hint.Update(this,p,now,tip,scale);
         else hint.Hide();
     }
@@ -505,13 +522,25 @@ internal sealed class Indicator : Form
         finally { ReleaseDC(IntPtr.Zero,dc); }
     }
 
-    internal Bitmap DrawStrip(bool hot,bool onLight,bool? mouseOnLight=null)
+    internal static void PaintShellHover(Graphics g,Rectangle native,bool lightTheme)
+    {
+        // Explorer already tints the hovered button by about 10%.
+        // Match that tint elsewhere and leave the glyphs untouched.
+        Color tint=lightTheme?Color.Black:Color.White;
+        g.Clear(Color.FromArgb(26,tint));
+        g.CompositingMode=CompositingMode.SourceCopy;
+        using(var brush=new SolidBrush(Color.FromArgb(1,tint))) g.FillRectangle(brush,native);
+        g.CompositingMode=CompositingMode.SourceOver;
+    }
+
+    internal Bitmap DrawStrip(bool hot,bool onLight,bool? mouseOnLight=null,Rectangle native=default(Rectangle))
     {
         var result=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
         using(var g=Graphics.FromImage(result))
         {
             // Alpha 1 keeps the gaps clickable without a visible background.
-            g.Clear(Color.FromArgb(hot?22:1,onLight?Color.Black:Color.White));
+            if(hot && !native.IsEmpty) PaintShellHover(g,native,light);
+            else g.Clear(Color.FromArgb(hot?22:1,onLight?Color.Black:Color.White));
             g.SmoothingMode=SmoothingMode.AntiAlias;
             g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
             g.ScaleTransform(scale,scale);
@@ -525,7 +554,7 @@ internal sealed class Indicator : Form
     void PaintLayer()
     {
         if(closing || !Visible || IsDisposed) return;
-        using(var image=DrawStrip(hover,keysLight,mouseLight))
+        using(var image=DrawStrip(hover,keysLight,mouseLight,shellHighlight))
         {
             if(WindowSurface.Upload(Handle,image,Location,255)) drawnTip=tip;
             else { slots.Clear(); InTray=false; RestorePosition(); Hide(); compact.Visible=true; }

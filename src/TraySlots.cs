@@ -27,6 +27,7 @@ internal sealed class TraySlots : IDisposable
     int lastAnchor=-1;
     internal bool BeforeMic {get; private set;}
     internal bool ContainsId(long id) { return id>0 && id<=slots.Count; }
+    internal int CellWidth {get {return slots.Count==0 ? 0 : last.Width/slots.Count;}}
 
     internal TraySlots(Control control,Icon logo)
     {

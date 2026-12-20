@@ -178,6 +178,34 @@ class Tests
         Check(GetWindowRect(FindWindowEx(FindWindow("Shell_TrayWnd",null),IntPtr.Zero,"TrayNotifyWnd",null),out r));
         return r.Width; // native RECT right
     }
+    static void CheckShellHighlight()
+    {
+        foreach(int count in new[]{2,3,5})
+        foreach(int cell in new[]{24,30,36,48})
+        foreach(bool light in new[]{false,true})
+        using(var image=new Bitmap(count*cell,40,System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+        using(var g=Graphics.FromImage(image))
+        {
+            int margin=(int)Math.Round(cell/24.0);
+            for(int x=-1;x<=image.Width;x++)
+            {
+                var hot=Indicator.HighlightAt(x,image.Width,image.Height,cell,margin);
+                if(x<0 || x==image.Width) {Check(hot.IsEmpty);continue;}
+                Check(hot.Left==x-x%cell+margin && hot.Width==cell-2*margin);
+                if(x%cell!=0) continue;
+                Indicator.PaintShellHover(g,hot,light);
+                for(int p=0;p<image.Width;p++)
+                {
+                    var pixel=image.GetPixel(p,5);
+                    if(pixel.A!=(hot.Contains(p,5)?1:26) || Math.Abs(pixel.R-(light?0:255))>1)
+                        throw new Exception("Unexpected hover tint "+pixel+" at "+p+" inside "+hot+" light="+light);
+                    double alpha=1-(1-pixel.A/255.0)*(hot.Contains(p,5)?0.9:1);
+                    Check(Math.Abs(alpha-0.102)<0.003);
+                }
+            }
+        }
+        Console.WriteLine("Tray hover passed for 2, 3 and 5 cells at four scales in both themes");
+    }
     static void Check(bool success) { if (!success) throw new Exception("Test failed"); }
     static void CheckMotion(Popup menu,bool show)
     {
@@ -294,9 +322,15 @@ class Tests
     }
 
     [STAThread]
-    static void Main(string[] args)
+    static int Main(string[] args)
+    {
+        try { RunTests(args); return 0; }
+        catch(Exception error) { Console.Error.WriteLine(error); return 1; }
+    }
+    static void RunTests(string[] args)
     {
         Tray.SetProcessDPIAware();
+        CheckShellHighlight();
         CheckWindowsBatteries();
         CheckUsb();
         string longName=new string('A',100);
