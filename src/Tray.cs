@@ -10,7 +10,7 @@ using System.Reflection;
 [assembly: AssemblyTitle(Tray.AppName)]
 [assembly: AssemblyProduct(Tray.AppName)]
 [assembly: AssemblyDescription("Заряд беспроводных устройств в трее Windows")]
-[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.5.0.0")]
 
 internal sealed class Tray : ApplicationContext
 {
@@ -34,7 +34,7 @@ internal sealed class Tray : ApplicationContext
     internal readonly Popup Menu;
     internal readonly Indicator Strip;
     internal Settings Window;
-    bool closed;
+    bool closed,deviceChangePending;
 
     internal Tray(string path)
     {
@@ -124,9 +124,13 @@ internal sealed class Tray : ApplicationContext
             if(r==null) text+=CheckedAt==DateTime.MinValue?"Проверяем…":"Нет данных";
             else
             {
-                text+=r.Level+"%";
+                text+=r.Level.HasValue?r.Percent:"процент недоступен";
                 if(Stale[i]) text+=" • на "+r.At.ToString("HH:mm");
-                else if(r.Charging) text+=" • заряжается";
+                else
+                {
+                    if(r.Wired) text+=" • USB";
+                    if(r.Charging) text+=" • заряжается";
+                }
             }
             result+="\n"+text;
         }
@@ -139,10 +143,20 @@ internal sealed class Tray : ApplicationContext
         for(int i=0;i<2;i++)
         {
             if (sample[i]!=null) Last[i]=sample[i];
-            else if (Last[i]!=null && (now-Last[i].At).TotalMinutes>=5) Last[i]=null;
+            else if (Last[i]!=null && (Last[i].Wired || (now-Last[i].At).TotalMinutes>=5)) Last[i]=null;
             Stale[i]=sample[i]==null;
         }
         Strip.UpdateValues();
+    }
+
+    // Let Windows finish creating the HID collections before rescanning.
+    internal void DevicesChanged()
+    {
+        if(closed) return;
+        if(Busy) { deviceChangePending=true; return; }
+        timer.Stop();
+        timer.Interval=600;
+        timer.Start();
     }
 
     internal async void Poll()
@@ -156,7 +170,8 @@ internal sealed class Tray : ApplicationContext
         Apply(sample,DateTime.Now);
         Busy=false;
         if(Window!=null && !Window.IsDisposed) Window.UpdateState();
-        timer.Interval=Stale[0] || Stale[1] ? 10000 : 30000;
+        timer.Interval=deviceChangePending ? 600 : Stale[0] || Stale[1] ? 10000 : 30000;
+        deviceChangePending=false;
         timer.Start();
     }
 

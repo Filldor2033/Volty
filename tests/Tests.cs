@@ -168,6 +168,30 @@ class Tests
     }
     static byte[] Packet(string hex) { return hex.Split('-').Select(s=>Convert.ToByte(s,16)).ToArray(); }
 
+    static void CheckUsb()
+    {
+        var mouse=Packet("11-06-37-38-50-41-1C-05-05-00-00-50-01-00-00-00-00-00-00-00-00");
+        for(int i=1;i<mouse.Length;i++) mouse[i]^=255;
+        Check(Batteries.ParseMouse(mouse)==null);
+        var m=Batteries.ParseMouse(mouse,true);
+        Check(m.Wired && m.Level==80 && m.Charging);
+        mouse[11]=154;
+        Check(Batteries.ParseMouse(mouse,true)==null);
+
+        var keys=Packet("00-55-10-14-00-00-01-00-00-00-00-00-92-45-0C-D6-80-15-01-00-00-07-00-16-0A-22-00-01-00");
+        Array.Resize(ref keys,65);
+        var k=Batteries.ParseKeyboard(keys);
+        Check(k.Wired && !k.Level.HasValue && k.Charging && k.Percent=="—");
+        keys[26]=64;
+        Check(Batteries.ParseKeyboard(keys).Percent=="64%");
+        keys[26]=101;
+        Check(Batteries.ParseKeyboard(keys)==null);
+        keys[26]=0;
+        Array.Resize(ref keys,33);
+        Check(Batteries.ParseKeyboard(keys).Percent=="0%");
+        Console.WriteLine("USB mouse and keyboard reports passed");
+    }
+
     static void CheckWindowsBatteries()
     {
         var m=Guid.NewGuid();
@@ -214,6 +238,7 @@ class Tests
     {
         Tray.SetProcessDPIAware();
         CheckWindowsBatteries();
+        CheckUsb();
         byte[] mouse = Packet("11-06-37-38-50-41-1C-05-05-00-09-54-00-54-00-00-00-00-00-00-00");
         for (int i=1;i<mouse.Length;i++) mouse[i]^=255;
         Check(Batteries.ParseMouse(mouse).Level==84);
@@ -240,7 +265,7 @@ class Tests
             for (int i=0;i<5;i++)
             {
                 var values=Batteries.Scan();
-                Console.WriteLine("Mouse / Keyboard: "+string.Join(" / ",values.Select(r=>r==null?"--":r.Level+"% "+(r.Charging?"charging":"battery"))));
+                Console.WriteLine("Mouse / Keyboard: "+string.Join(" / ",values.Select(r=>r==null?"--":r.Percent+(r.Wired?" USB ":" ")+(r.Charging?"charging":""))));
                 Thread.Sleep(1000);
             }
         }
@@ -352,6 +377,16 @@ class Tests
                 while(DateTime.UtcNow<stable) {Application.DoEvents();Thread.Sleep(30);}
                 Check(strip.Visible && IsInline(strip));
                 CheckOrder(strip);
+                tray.Apply(new[]{new Reading(80,false),new Reading(43,true)},DateTime.Now);
+                tray.Apply(new[]{new Reading(80,true,Batteries.MouseName,true),
+                                 new Reading(null,true,Batteries.KeyboardName,true)},DateTime.Now);
+                Check(!tray.Stale[1] && tray.IsCharging(1) && tray.Last[1].Percent=="—");
+                Check(strip.Tip.Contains("процент недоступен • USB • заряжается") && !strip.Tip.Contains("43%"));
+                Check(strip.Tip.Contains("80% • USB • заряжается"));
+                using(var wired=tray.Window.SurfaceLayer.Render()) wired.Save("Wired.png");
+                using(var icons=strip.DrawStrip(false,false)) icons.Save("WiredTray.png");
+                tray.Apply(new Reading[2],DateTime.Now.AddSeconds(1));
+                Check(!tray.IsCharging(1) && tray.Last[0]==null && tray.Last[1]==null);
                 tray.Apply(new[]{new Reading(84,true,Batteries.MouseName),new Reading(10,true,Batteries.KeyboardName)},DateTime.Now);
                 tray.Window.Theme.PerformClick();
                 tray.Window.Refresh();

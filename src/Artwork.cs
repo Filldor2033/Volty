@@ -218,7 +218,7 @@ internal static class Art
             {
                 if((owner.Mask&(1<<i))==0) continue;
                 var r=owner.Last[i];
-                text[i]=r==null?"—":r.Level+"%";
+                text[i]=r==null?"—":r.Percent;
                 int digits=(int)Math.Ceiling(g.MeasureString(text[i],font,100,format).Width);
                 span[i]=(i==1?16:11)+8+digits;
                 total+=span[i];

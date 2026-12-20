@@ -41,7 +41,8 @@ internal sealed class Hid
         foreach (var path in new string(list).Split(new[]{'\0'},StringSplitOptions.RemoveEmptyEntries))
         {
             string key = path.ToLowerInvariant();
-            if (!(key.Contains("vid_0c45&pid_fefe") || key.Contains("vid_5253&pid_1020")
+            if (!(key.Contains("vid_0c45&pid_fefe") || key.Contains("vid_0c45&pid_80d6")
+                || key.Contains("vid_5253&pid_1020")
                 || key.Contains("vid_3837&pid_4150") || key.Contains("vid_3837&pid_1001"))) continue;
             var caps = new ushort[32];
             var name = new StringBuilder(126);

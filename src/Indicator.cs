@@ -139,6 +139,13 @@ internal sealed class Indicator : Form
         PaintLayer();
         recheck=DateTime.MinValue;
     }
+    protected override void WndProc(ref Message m)
+    {
+        const int DeviceChange=0x0219, DevNodesChanged=7;
+        if(m.Msg==DeviceChange && m.WParam==new IntPtr(DevNodesChanged) && !closing && owner!=null)
+            owner.DevicesChanged();
+        base.WndProc(ref m);
+    }
     protected override bool ShowWithoutActivation {get {return true;}}
     protected override CreateParams CreateParams
     {

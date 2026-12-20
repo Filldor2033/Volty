@@ -233,6 +233,7 @@ internal sealed class Settings : Form
         }
         Art.Device(g,index,x+22,111,tint,Light);
         if(charging) Art.ChargeBadge(g,x+(index==1?95:67),154,Ink,Card);
+        if(r!=null && r.Wired && !stale) Label(g,"USB",x+132,116,13,Muted,true);
         using(var font=new Font("Segoe UI",16,FontStyle.Bold,GraphicsUnit.Pixel))
         using(var brush=new SolidBrush(Ink))
         using(var fmt=new StringFormat(StringFormat.GenericTypographic))
@@ -243,9 +244,10 @@ internal sealed class Settings : Form
         }
         string state=r==null ? (owner.Busy?"Проверяем…":"Нет данных") :
             stale ? "На "+r.At.ToString("HH:mm") : r.Charging ? "Заряжается" :
-            r.Level<=15?"Низкий заряд":r.ChargeState.HasValue?"От батареи":"Из Windows";
+            !r.Level.HasValue?"Нет данных":r.Wired && r.Level==100?"Заряжено":
+            r.Level<=15?"Низкий заряд":r.Wired?"По кабелю":r.ChargeState.HasValue?"От батареи":"Из Windows";
         var tone=r==null || stale?Muted:r.Level<=15 && !r.Charging?(Light?Color.FromArgb(181,72,8):Art.Low):accent;
-        Label(g,r==null?"—":r.Level+"%",x+18,202,30,tone,true);
+        Label(g,r==null?"—":r.Percent,x+18,202,30,tone,true);
         if(charging)
         {
             using(var font=new Font("Segoe UI",14,FontStyle.Bold,GraphicsUnit.Pixel))
@@ -263,7 +265,7 @@ internal sealed class Settings : Form
         }
         else Label(g,state,x+109,217,14,Muted);
         Art.Box(g,Light?Color.FromArgb(224,231,241):Color.FromArgb(53,63,81),x+20,253,201,6,3);
-        if(r!=null && r.Level>0) Art.Box(g,tone,x+20,253,Math.Max(6,r.Level*2.01f),6,3);
+        if(r!=null && r.Level>0) Art.Box(g,tone,x+20,253,Math.Max(6,r.Level.Value*2.01f),6,3);
     }
 
     internal void DrawPosition(Graphics g,bool focus)
