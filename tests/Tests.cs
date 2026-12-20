@@ -26,6 +26,22 @@ class Tests
         return strip.BeforeArrow && GetWindowRect(tray,out bounds) && strip.Right==bounds.X;
 #endif
     }
+    static void CheckVisibility(Indicator strip)
+    {
+        var target=strip.Bounds;
+        bool inline=strip.InTray;
+        // Do not pump messages or wait for the 300 ms layout timer.
+        for(int i=0;i<3;i++)
+        {
+            strip.PreviewCovered=true;
+            strip.SyncVisibility();
+            Check(!strip.Visible && !strip.Compact);
+            strip.PreviewCovered=false;
+            strip.SyncVisibility();
+            Check(strip.Visible && strip.Bounds==target && strip.InTray==inline);
+        }
+        Console.WriteLine("Visibility restored at "+target);
+    }
     static void CheckOrder(Indicator strip)
     {
         Check(IsInline(strip));
@@ -220,7 +236,9 @@ class Tests
                 Console.WriteLine("Strip "+strip.Bounds+" visible "+strip.Visible+" compact "+strip.Compact);
                 Check(tray.Inline && IsInline(strip) && TrayEdge()==original);
                 Check(tray.SetPosition(false) && strip.Right==original && TrayEdge()==strip.Left);
+                CheckVisibility(strip);
                 Check(tray.SetPosition(true) && IsInline(strip) && TrayEdge()==original);
+                CheckVisibility(strip);
                 Check(tray.Mask==3 && strip.Visible && !strip.Compact);
                 Check(tray.Menu.Items.Count==2 && tray.Menu.Items[0].Text=="Настройки" && tray.Menu.Items[1].Text=="Выход");
                 var mouseUp=typeof(Indicator).GetMethod("OnMouseUp",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance);

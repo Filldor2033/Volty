@@ -13,6 +13,12 @@ internal sealed class Indicator : Form
 {
     readonly Tray owner;
     readonly Timer follow=new Timer { Interval=300 };
+    readonly Timer transition=new Timer { Interval=50 };
+    readonly WinEventProc onShellEvent;
+    IntPtr foregroundHook,barHook,watchedBar,watchedTray;
+    Rectangle readyArea,readyTray,readyTarget;
+    bool pendingVisibility;
+    int transitionStart;
     readonly ToolTip hint=new ToolTip { ShowAlways=true, InitialDelay=420, AutoPopDelay=10000 };
     readonly NotifyIcon compact;
     readonly Icon mark;
@@ -46,8 +52,92 @@ internal sealed class Indicator : Form
         mark=Art.Logo(SystemInformation.SmallIconSize.Width);
         slots=new TraySlots(this,mark);
         compact=new NotifyIcon {Icon=mark,ContextMenuStrip=tray.Menu};
+        onShellEvent=ShellEvent;
+        const uint Foreground=3, SkipOwnProcess=2;
+        foregroundHook=SetWinEventHook(Foreground,Foreground,IntPtr.Zero,onShellEvent,0,0,SkipOwnProcess);
+        transition.Tick+=delegate {
+            SyncVisibility();
+            if(transition.Interval==15 && unchecked(Environment.TickCount-transitionStart)>=500)
+                transition.Interval=50;
+        };
+        // A z-order change need not change the foreground window (e.g. F11).
+        transition.Start();
         follow.Tick+=delegate { Align(false); };
         follow.Start();
+    }
+
+    void WatchPanel(IntPtr bar,IntPtr tray)
+    {
+        if(watchedBar==bar && watchedTray==tray) return;
+        if(barHook!=IntPtr.Zero) UnhookWinEvent(barHook);
+        watchedBar=bar;
+        watchedTray=tray;
+        readyTarget=Rectangle.Empty;
+        uint process;
+        uint thread=GetWindowThreadProcessId(bar,out process);
+        // Shell visibility, stacking and location changes on the taskbar thread.
+        barHook=thread==0 ? IntPtr.Zero : SetWinEventHook(0x8002,0x800b,IntPtr.Zero,onShellEvent,process,thread,2);
+    }
+
+    // Out-of-context events arrive on our UI thread. Coalesce them before
+    // querying the shell, which can still be in the middle of changing z-order.
+    void ShellEvent(IntPtr hook,uint type,IntPtr window,int obj,int child,uint thread,uint time)
+    {
+        if(closing || !IsHandleCreated || pendingVisibility) return;
+        if(hook!=foregroundHook && (obj!=0 || (window!=watchedBar && window!=watchedTray))) return;
+        pendingVisibility=true;
+        BeginInvoke((Action)delegate {
+            pendingVisibility=false;
+            if(closing || IsDisposed) return;
+            transitionStart=Environment.TickCount;
+            transition.Interval=15;
+            SyncVisibility();
+        });
+    }
+
+#if UI_PREVIEW
+    internal bool PreviewCovered;
+#endif
+    bool IsCovered(IntPtr bar,Rectangle area,Rectangle tray)
+    {
+        var point=new Point(tray.Left+2,area.Top+area.Height/2);
+        if(!Screen.FromHandle(bar).Bounds.Contains(point)) return true;
+#if UI_PREVIEW
+        return PreviewCovered;
+#else
+        IntPtr top=WindowFromPoint(point);
+        return top!=Handle && GetAncestor(top,2)!=bar;
+#endif
+    }
+
+    internal void SyncVisibility()
+    {
+        if(closing || aligning || IsDisposed || owner.Menu.Visible || watchedBar==IntPtr.Zero) return;
+        Rect a,b;
+        if(!IsWindowVisible(watchedBar) || !GetWindowRect(watchedBar,out a) ||
+           !GetWindowRect(watchedTray,out b) || IsCovered(watchedBar,a.Value,b.Value))
+        {
+            if(Visible) Hide();
+            return;
+        }
+        if(Visible)
+        {
+            if(!hover && GetAncestor(WindowFromPoint(new Point(Left+2,Top+Height/2)),2)==watchedBar)
+                SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,0x13);
+            return;
+        }
+        if(compact.Visible) return;
+        if(readyTarget.IsEmpty || a.Value!=readyArea || b.Value!=readyTray)
+        {
+            Align(false);
+            return;
+        }
+        // No HID polling, icon enumeration or desktop sampling on this path.
+        if(Bounds!=readyTarget) Bounds=readyTarget;
+        hover=false;
+        Show();
+        PaintLayer();
+        recheck=DateTime.MinValue;
     }
     protected override bool ShowWithoutActivation {get {return true;}}
     protected override CreateParams CreateParams
@@ -194,6 +284,7 @@ internal sealed class Indicator : Form
 
     void AlignCore(bool changed)
     {
+        if(changed) readyTarget=Rectangle.Empty;
         if(!owner.Inline) { if(InTray || slots.Overflow) slots.Clear(); InTray=BeforeArrow=false; nextAttempt=DateTime.MinValue; }
         if(owner.Inline && shiftedTray!=IntPtr.Zero) RestorePosition();
         IntPtr bar=FindWindow("Shell_TrayWnd",null);
@@ -206,18 +297,16 @@ internal sealed class Indicator : Form
         }
         var area=a.Value;
         var bounds=b.Value;
+        WatchPanel(bar,tray);
         if(!IsWindowVisible(bar) || !Screen.FromHandle(bar).Bounds.Contains(new Point(bounds.Left+2,area.Top+area.Height/2)))
         {
             Hide(); return;
         }
-        var anchor=WindowFromPoint(new Point(bounds.Left+2,area.Top+area.Height/2));
-        bool covered=GetAncestor(anchor,2)!=bar && anchor!=Handle;
-#if UI_PREVIEW
-        covered=false;
-#endif
+        bool covered=IsCovered(bar,area,bounds);
+        if(covered && Visible) Hide();
         // Register inline cells even when a fullscreen app currently covers
         // the bar. Windows can then restore their individual visibility.
-        if(covered && !owner.Inline) { Hide(); return; }
+        if(covered && !owner.Inline) return;
         bool sample=changed || DateTime.UtcNow>=recheck || bounds!=lastTray || area!=lastArea;
         if(sample)
         {
@@ -261,7 +350,6 @@ internal sealed class Indicator : Form
             if((previousMic!=BeforeMic || previousArrow!=BeforeArrow) && owner.Window!=null && !owner.Window.IsDisposed)
                 owner.Window.Panel.Invalidate();
         }
-        if(covered) { Hide(); return; }
         if(!InTray)
         {
             if(!room || (!owner.Inline && !Reserve(tray,area,bounds,w)))
@@ -274,6 +362,10 @@ internal sealed class Indicator : Form
             target=new Rectangle((owner.Inline?bounds.Left:area.Right)-w,area.Top,w,area.Height);
         }
         compact.Visible=false;
+        readyArea=area;
+        readyTray=GetWindowRect(tray,out b)?b.Value:bounds;
+        readyTarget=target;
+        if(covered) return;
         if(Bounds!=target) { Bounds=target; changed=true; }
         bool show=!Visible;
         if(show) Show();
@@ -364,10 +456,26 @@ internal sealed class Indicator : Form
     }
     protected override void Dispose(bool disposing)
     {
-        if(disposing && !closing) { closing=true; follow.Dispose(); slots.Dispose(); RestorePosition(); hint.Dispose(); compact.Dispose(); mark.Dispose(); }
+        if(disposing && !closing)
+        {
+            closing=true;
+            if(foregroundHook!=IntPtr.Zero) UnhookWinEvent(foregroundHook);
+            if(barHook!=IntPtr.Zero) UnhookWinEvent(barHook);
+            transition.Dispose();
+            follow.Dispose();
+            slots.Dispose();
+            RestorePosition();
+            hint.Dispose();
+            compact.Dispose();
+            mark.Dispose();
+        }
         base.Dispose(disposing);
     }
 
+    delegate void WinEventProc(IntPtr hook,uint type,IntPtr window,int obj,int child,uint thread,uint time);
+    [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint first,uint last,IntPtr module,WinEventProc callback,uint process,uint thread,uint flags);
+    [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hook);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int ht,int flags);
     [DllImport("user32.dll")] static extern IntPtr FindWindow(string cls,string title);
