@@ -19,7 +19,9 @@ internal sealed class Indicator : Form
     Rectangle readyArea,readyTray,readyTarget;
     bool pendingVisibility;
     int transitionStart;
-    readonly ToolTip hint=new ToolTip { ShowAlways=true, InitialDelay=420, AutoPopDelay=10000 };
+    readonly StripTip hint=new StripTip();
+    IntPtr lastCover;
+    bool captureActive;
     readonly NotifyIcon compact;
     readonly Icon mark;
     bool hover,light,keysLight,mouseLight,aligning,realign,closing;
@@ -57,6 +59,7 @@ internal sealed class Indicator : Form
         foregroundHook=SetWinEventHook(Foreground,Foreground,IntPtr.Zero,onShellEvent,0,0,SkipOwnProcess);
         transition.Tick+=delegate {
             SyncVisibility();
+            if(!closing && !aligning && Visible) UpdateHover(Cursor.Position,Environment.TickCount);
             if(transition.Interval==15 && unchecked(Environment.TickCount-transitionStart)>=500)
                 transition.Interval=50;
         };
@@ -97,16 +100,54 @@ internal sealed class Indicator : Form
 
 #if UI_PREVIEW
     internal bool PreviewCovered;
+    internal bool PreviewCapture;
+    internal IntPtr PreviewTip { get {return hint.PreviewHandle;} }
 #endif
+    // Both clipping and Print Screen temporarily cover the taskbar. Freeze
+    // the frame underneath, including an already open tip, until they leave.
+    bool IsCaptureWindow(IntPtr top)
+    {
+        if(top==IntPtr.Zero) return false;
+        var cls=new System.Text.StringBuilder(128);
+        GetClassName(top,cls,cls.Capacity);
+        string name=cls.ToString();
+        if(name=="Shell_ScreenshotOverlay") return true;
+        if(name!="Windows.UI.Core.CoreWindow" && name!="Microsoft.UI.Content.DesktopChildSiteBridge" &&
+           name!="WinUIDesktopWin32WindowClass" && name!="ScreenClippingHost") return false;
+        uint id;
+        GetWindowThreadProcessId(top,out id);
+        try
+        {
+            using(var app=System.Diagnostics.Process.GetProcessById((int)id))
+                return string.Equals(app.ProcessName,"ScreenClippingHost",StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(app.ProcessName,"SnippingTool",StringComparison.OrdinalIgnoreCase);
+        }
+        catch(ArgumentException) { return false; }
+        catch(InvalidOperationException) { return false; }
+        catch(System.ComponentModel.Win32Exception) { return false; }
+    }
+
     bool IsCovered(IntPtr bar,Rectangle area,Rectangle tray)
     {
         var point=new Point(tray.Left+2,area.Top+area.Height/2);
-        if(!Screen.FromHandle(bar).Bounds.Contains(point)) return true;
+        if(!Screen.FromHandle(bar).Bounds.Contains(point))
+        {
+            lastCover=IntPtr.Zero;
+            captureActive=false;
+            return true;
+        }
 #if UI_PREVIEW
+        captureActive=PreviewCapture;
         return PreviewCovered;
 #else
         IntPtr top=WindowFromPoint(point);
-        return top!=Handle && GetAncestor(top,2)!=bar;
+        IntPtr root=GetAncestor(top,2);
+        if(root!=lastCover)
+        {
+            lastCover=root;
+            captureActive=root!=bar && top!=Handle && IsCaptureWindow(root);
+        }
+        return top!=Handle && root!=bar;
 #endif
     }
 
@@ -114,8 +155,16 @@ internal sealed class Indicator : Form
     {
         if(closing || aligning || IsDisposed || owner.Menu.Visible || watchedBar==IntPtr.Zero) return;
         Rect a,b;
-        if(!IsWindowVisible(watchedBar) || !GetWindowRect(watchedBar,out a) ||
-           !GetWindowRect(watchedTray,out b) || IsCovered(watchedBar,a.Value,b.Value))
+        if(!IsWindowVisible(watchedBar) || !GetWindowRect(watchedBar,out a) || !GetWindowRect(watchedTray,out b))
+        {
+            captureActive=false;
+            lastCover=IntPtr.Zero;
+            if(Visible) Hide();
+            return;
+        }
+        bool covered=IsCovered(watchedBar,a.Value,b.Value);
+        if(captureActive) return;
+        if(covered)
         {
             if(Visible) Hide();
             return;
@@ -142,6 +191,13 @@ internal sealed class Indicator : Form
     protected override void WndProc(ref Message m)
     {
         const int DeviceChange=0x0219, DevNodesChanged=7;
+        if(m.Msg==TrayCell.Callback)
+        {
+            const int RightButtonUp=0x205;
+            if(!closing && slots!=null && slots.ContainsId(m.WParam.ToInt64()) &&
+               m.LParam==new IntPtr(RightButtonUp)) ShowMenu(Cursor.Position);
+            return;
+        }
         if(m.Msg==DeviceChange && m.WParam==new IntPtr(DevNodesChanged) && !closing && owner!=null)
             owner.DevicesChanged();
         base.WndProc(ref m);
@@ -157,26 +213,40 @@ internal sealed class Indicator : Form
         }
     }
     protected override void OnPaintBackground(PaintEventArgs e) {}
-    protected override void OnMouseEnter(EventArgs e)
+    protected override void OnVisibleChanged(EventArgs e)
     {
-        base.OnMouseEnter(e);
-        hover=true;
-        PaintLayer();
+        base.OnVisibleChanged(e);
+        if(!Visible && !closing)
+        {
+            hover=false;
+            hint.Hide();
+        }
     }
-    protected override void OnMouseLeave(EventArgs e)
+    internal void UpdateHover(Point p,int now)
     {
-        base.OnMouseLeave(e);
-        hover=false;
-        PaintLayer();
+        if(captureActive) return;
+        if(!Visible || owner.Menu.Visible) { hint.Hide(); return; }
+        bool inside=Bounds.Contains(p);
+        IntPtr hit=inside?WindowFromPoint(p):IntPtr.Zero;
+        bool shell=inside && InTray && GetAncestor(hit,2)==watchedBar;
+        inside=inside && (hit==Handle || shell);
+        if(hover!=inside) { hover=inside; PaintLayer(); }
+        if(inside && !shell) hint.Update(this,p,now,tip,scale);
+        else hint.Hide();
     }
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
         if(e.Button!=MouseButtons.Right || !ClientRectangle.Contains(e.Location)) return;
-        hint.Hide(this);
+        ShowMenu(PointToScreen(e.Location));
+    }
+    void ShowMenu(Point p)
+    {
+        if(closing || owner.Menu.Visible) return;
+        hint.Hide();
         SetForegroundWindow(Handle);
-        Point p=PointToScreen(e.Location);
-        bool above=p.Y>Screen.FromControl(this).Bounds.Top+Screen.FromControl(this).Bounds.Height/2;
+        var screen=Screen.FromPoint(p).Bounds;
+        bool above=p.Y>screen.Top+screen.Height/2;
         owner.Menu.Show(p,above ? ToolStripDropDownDirection.AboveLeft : ToolStripDropDownDirection.BelowLeft);
     }
     internal void UpdateValues()
@@ -187,7 +257,6 @@ internal sealed class Indicator : Form
         {
             tip=value;
             slots.SetTip(tip);
-            hint.SetToolTip(this,tip);
             AccessibleName=tip.Replace("\n",", ");
             compact.Text=tip.Length<=63?tip:owner.Summary(true);
         }
@@ -310,6 +379,7 @@ internal sealed class Indicator : Form
             Hide(); return;
         }
         bool covered=IsCovered(bar,area,bounds);
+        if(captureActive) return;
         if(covered && Visible) Hide();
         // Register inline cells even when a fullscreen app currently covers
         // the bar. Windows can then restore their individual visibility.
@@ -491,6 +561,7 @@ internal sealed class Indicator : Form
     [DllImport("user32.dll")] static extern int GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point pt);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,int flag);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window,System.Text.StringBuilder text,int size);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr w,uint id,ref Guid iid,[MarshalAs(UnmanagedType.Interface)] out IAccessible acc);
 }

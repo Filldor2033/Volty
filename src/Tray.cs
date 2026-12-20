@@ -10,7 +10,7 @@ using System.Reflection;
 [assembly: AssemblyTitle(Tray.AppName)]
 [assembly: AssemblyProduct(Tray.AppName)]
 [assembly: AssemblyDescription("Заряд беспроводных устройств в трее Windows")]
-[assembly: AssemblyVersion("1.5.1.0")]
+[assembly: AssemblyVersion("1.5.2.0")]
 
 internal sealed class Tray : ApplicationContext
 {

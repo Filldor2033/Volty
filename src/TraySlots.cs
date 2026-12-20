@@ -26,6 +26,7 @@ internal sealed class TraySlots : IDisposable
     int previousCount;
     int lastAnchor=-1;
     internal bool BeforeMic {get; private set;}
+    internal bool ContainsId(long id) { return id>0 && id<=slots.Count; }
 
     internal TraySlots(Control control,Icon logo)
     {

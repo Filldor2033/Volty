@@ -14,6 +14,8 @@ class Tests
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr FindWindow(string cls,string title);
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out Rectangle coords);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h,int id,IntPtr wp,IntPtr lp);
     [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr w,uint id,ref Guid iid,[MarshalAs(UnmanagedType.Interface)] out IAccessible acc);
     static bool IsInline(Indicator strip)
@@ -43,6 +45,36 @@ class Tests
         }
         Console.WriteLine("Visibility restored at "+target);
     }
+    static void CheckSharedPopup(Indicator strip)
+    {
+        var left=new Point(strip.Left+2,strip.Top+strip.Height/2);
+        var outside=new Point(strip.Right+10,left.Y);
+        var foreground=GetForegroundWindow();
+        strip.UpdateHover(outside,0);
+        strip.UpdateHover(left,100);
+        Check(!IsWindowVisible(strip.PreviewTip));
+        strip.UpdateHover(left,550);
+        var tip=strip.PreviewTip;
+        Rectangle box;
+        if(!IsWindowVisible(tip) || !GetWindowRect(tip,out box)) throw new Exception("Tracking tip not visible");
+        Check(box.Y>=strip.Bottom || box.Height<=strip.Top);
+        for(int x=left.X;x<strip.Right;x+=3)
+        {
+            strip.UpdateHover(new Point(x,left.Y),600+x-left.X);
+            Rectangle next;
+            Check(tip==strip.PreviewTip && IsWindowVisible(tip) && GetWindowRect(tip,out next) && next==box);
+        }
+        strip.PreviewCovered=strip.PreviewCapture=true;
+        strip.SyncVisibility();
+        strip.UpdateHover(outside,900);
+        Check(strip.Visible && IsWindowVisible(tip));
+        strip.PreviewCovered=strip.PreviewCapture=false;
+        strip.SyncVisibility();
+        strip.UpdateHover(outside,950);
+        Check(!IsWindowVisible(tip) && foreground==GetForegroundWindow());
+        Console.WriteLine("Shared popup stayed stationary through hover and capture, size {0}x{1}",box.Width-box.X,box.Height-box.Y);
+    }
+
     static void CheckShellTips(Indicator strip)
     {
         if(!strip.InTray) return;
@@ -355,6 +387,18 @@ class Tests
                 Check(strip.Text=="Volty" && tray.Menu.AccessibleName=="Volty");
                 Check(strip.Tip.StartsWith("Volty\nExample Keyboard") && strip.Tip.EndsWith("Example Mouse • 84%"));
                 Check(strip.Tip.Contains("12% • от батареи"));
+                if(strip.InTray)
+                {
+                    foreach(var msg in new[]{0x202,0x203,0x200})
+                        SendMessage(strip.Handle,TrayCell.Callback,(IntPtr)1,(IntPtr)msg);
+                    Check(!tray.Menu.Visible && tray.Window==null);
+                    SendMessage(strip.Handle,TrayCell.Callback,(IntPtr)1,(IntPtr)0x205);
+                    Check(tray.Menu.Visible && tray.Menu.Items.Count==2);
+                    tray.Menu.Close();
+                    Check(!tray.Menu.Visible);
+                    Console.WriteLine("Shell right-click opened the menu, left clicks ignored");
+                }
+                CheckSharedPopup(strip);
                 CheckShellTips(strip);
                 CheckVisibility(strip);
                 CheckShellTips(strip);
@@ -419,6 +463,7 @@ class Tests
                 Check(!tray.Stale[1] && tray.IsCharging(1) && tray.Last[1].Percent=="—");
                 Check(strip.Tip.Contains("процент недоступен • USB • заряжается") && !strip.Tip.Contains("43%"));
                 Check(strip.Tip.Contains("80% • USB • заряжается"));
+                CheckSharedPopup(strip);
                 CheckShellTips(strip);
                 using(var wired=tray.Window.SurfaceLayer.Render()) wired.Save("Wired.png");
                 using(var icons=strip.DrawStrip(false,false)) icons.Save("WiredTray.png");
