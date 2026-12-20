@@ -1,0 +1,33 @@
+# Per-user settings
+/devices.ini
+/devices.position
+/devices.theme
+*.test.ini
+*.test.position
+*.test.theme
+
+# Local builds, diagnostics and draft releases
+/archive/
+/release/
+/test-output/
+/Volty.ico
+*.exe
+*.dll
+*.pdb
+*.bak
+*.zip
+*.log
+*.tmp
+
+# Editor and OS files
+.vs/
+.vscode/
+.idea/
+*.user
+Thumbs.db
+Desktop.ini
+.DS_Store
+.env
+.env.*
+*.pfx
+*.key
