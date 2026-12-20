@@ -39,18 +39,31 @@
     <g transform="translate(511 72)">
       <rect width="468" height="84" rx="20" fill="#001027" opacity=".26" y="8"/>
       <rect width="468" height="84" rx="20" fill="url(#glass)" stroke="#d7f0ff" stroke-opacity=".35"/>
-      <g fill="none" stroke="#fff" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round">
-        <path d="M26 45l8 -8 8 8"/>
-        <rect x="67" y="30" width="34" height="24" rx="3"/>
-        <path stroke-dasharray=".1 5" d="M74 36h21M74 42h21"/>
-        <path d="M79 48h10"/>
-        <path d="M103 40h-10l-6 13h8l-3 10 15-17h-9z" fill="#fff" stroke="#162b43" stroke-width="2.3"/>
-        <rect x="203" y="25" width="22" height="34" rx="11"/>
-        <path d="M214 31v7"/>
-        <rect x="336" y="26" width="11" height="20" rx="5.5"/>
-        <path d="M331 41a10.5 10.5 0 0 0 21 0M341.5 52v6M337 58h9"/>
-        <path d="M370 37q15-13 30 0M375 42q10-9 20 0M380 47q5-4 10 0M385 52h.1"/>
-        <path d="M414 38h6l8-7v22l-8-7h-6zM434 37q5 5 0 10M439 32q10 10 0 20"/>
+      <g fill="none" stroke="#fff" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round" shape-rendering="geometricPrecision">
+        <path d="M26 45.5 34 37.5 42 45.5"/>
+        <g transform="translate(67 30)">
+          <rect width="34" height="24" rx="3.5"/>
+          <g stroke-width="2.8">
+            <path d="M6 6.5h.6M11.35 6.5h.6M16.7 6.5h.6M22.05 6.5h.6M27.4 6.5h.6"/>
+            <path d="M6 12h.6M11.35 12h.6M16.7 12h.6M22.05 12h.6M27.4 12h.6"/>
+            <path d="M11.5 17.5h11"/>
+          </g>
+          <path d="M28 10h8l-5 7h7L24 32l3.5-10H21Z" stroke="#172c46" stroke-width="4" fill="white" paint-order="stroke fill"/>
+        </g>
+        <rect x="203" y="25.5" width="22" height="33" rx="11"/>
+        <path d="M214 32v6" stroke-width="3"/>
+        <g transform="translate(341 42)">
+          <rect x="-5.5" y="-15" width="11" height="19" rx="5.5"/>
+          <path d="M-11-1a11 11 0 0 0 22 0M0 10v5M-5 15H5"/>
+        </g>
+        <g transform="translate(384 52.5)" stroke-width="3">
+          <path d="M-15.2-15.2a21.5 21.5 0 0 1 30.4 0M-10.61-10.61a15 15 0 0 1 21.22 0M-6.01-6.01a8.5 8.5 0 0 1 12.02 0"/>
+          <circle r="2.25" fill="#fff" stroke="none"/>
+        </g>
+        <g transform="translate(429 42)">
+          <path d="M-15-4.5h6L-1-11.5v23l-8-7h-6Z"/>
+          <path d="M5-5a7.07 7.07 0 0 1 0 10M9.6-9.6a13.58 13.58 0 0 1 0 19.2"/>
+        </g>
       </g>
       <g font-family="Segoe UI,Arial,sans-serif" font-size="28" fill="#fff">
         <text x="115" y="52">10%</text><text x="240" y="52">84%</text>
