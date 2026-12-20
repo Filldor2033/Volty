@@ -28,6 +28,11 @@ internal sealed class TraySlots : IDisposable
     internal bool BeforeMic {get; private set;}
     internal bool ContainsId(long id) { return id>0 && id<=slots.Count; }
     internal int CellWidth {get {return slots.Count==0 ? 0 : last.Width/slots.Count;}}
+    Rectangle[] byId=new Rectangle[0];
+    internal int CellOffset(int id)
+    {
+        return id>0 && id<=byId.Length && last.Contains(byId[id-1]) ? byId[id-1].Left-last.Left : -1;
+    }
 
     internal TraySlots(Control control,Icon logo)
     {
@@ -78,6 +83,7 @@ internal sealed class TraySlots : IDisposable
     internal void Clear()
     {
         Resize(0);
+        byId=new Rectangle[0];
         last=Rectangle.Empty;
         refresh=DateTime.MinValue;
         BeforeMic=false;
@@ -128,8 +134,8 @@ internal sealed class TraySlots : IDisposable
                 var rects=new Rectangle[n];
                 var own=new bool[n];
                 var visible=new List<int>();
-                var cells=new HashSet<Rectangle>();
-                foreach(var slot in slots) cells.Add(slot.Location());
+                var locations=slots.ConvertAll(slot=>slot.Location()).ToArray();
+                var cells=new HashSet<Rectangle>(locations);
                 for(int i=0;i<n;i++)
                 {
                     int x,y,w,h;
@@ -179,6 +185,7 @@ internal sealed class TraySlots : IDisposable
                     Overflow=false;
                     BeforeMic=mic>=0;
                     result=last=line;
+                    byId=locations;
                     previousCount=n;
                     refresh=DateTime.UtcNow.AddSeconds(2);
                     return true;

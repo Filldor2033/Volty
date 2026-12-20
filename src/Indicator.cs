@@ -26,6 +26,9 @@ internal sealed class Indicator : Form
     readonly Icon mark;
     bool hover,light,keysLight,mouseLight,aligning,realign,closing;
     Rectangle shellHighlight;
+    int lastShellMove;
+    readonly System.Collections.Generic.Dictionary<Rectangle,Bitmap> hotFrames=
+        new System.Collections.Generic.Dictionary<Rectangle,Bitmap>();
     float scale=1;
     Rectangle lastTray, lastArea;
     DateTime recheck;
@@ -60,7 +63,11 @@ internal sealed class Indicator : Form
         foregroundHook=SetWinEventHook(Foreground,Foreground,IntPtr.Zero,onShellEvent,0,0,SkipOwnProcess);
         transition.Tick+=delegate {
             SyncVisibility();
-            if(!closing && !aligning && Visible) UpdateHover(Cursor.Position,Environment.TickCount);
+            if(!closing && !aligning && Visible)
+            {
+                UpdateHover(Cursor.Position,Environment.TickCount);
+                if(InTray && !hover && !captureActive && !owner.Menu.Visible) PrepareNextFrame();
+            }
             if(transition.Interval==15 && unchecked(Environment.TickCount-transitionStart)>=500)
                 transition.Interval=50;
         };
@@ -103,6 +110,7 @@ internal sealed class Indicator : Form
     internal bool PreviewCovered;
     internal bool PreviewCapture;
     internal IntPtr PreviewTip { get {return hint.PreviewHandle;} }
+    internal Rectangle PreviewHighlight { get {return shellHighlight;} }
 #endif
     // Both clipping and Print Screen temporarily cover the taskbar. Freeze
     // the frame underneath, including an already open tip, until they leave.
@@ -198,8 +206,19 @@ internal sealed class Indicator : Form
             if(!closing && slots!=null && slots.ContainsId(m.WParam.ToInt64()))
             {
                 if(m.LParam==new IntPtr(RightButtonUp)) ShowMenu(Cursor.Position);
-                else if(m.LParam==new IntPtr(MouseMove) && !aligning && Visible)
-                    UpdateHover(Cursor.Position,Environment.TickCount);
+                else if(m.LParam==new IntPtr(MouseMove) && !aligning && Visible && InTray &&
+                        !captureActive && !owner.Menu.Visible)
+                {
+                    // The pointer can already be in the next cell when this
+                    // message arrives. Match the button Explorer just painted.
+                    int offset=slots.CellOffset(m.WParam.ToInt32());
+                    if(offset>=0)
+                    {
+                        lastShellMove=Environment.TickCount;
+                        SetHover(true,HighlightAt(offset,Width,Height,slots.CellWidth,Px(1)));
+                        hint.Hide();
+                    }
+                }
             }
             return;
         }
@@ -241,15 +260,19 @@ internal sealed class Indicator : Form
         IntPtr hit=inside?WindowFromPoint(p):IntPtr.Zero;
         bool shell=inside && InTray && GetAncestor(hit,2)==watchedBar;
         inside=inside && (hit==Handle || shell);
-        var highlight=shell ? HighlightAt(p.X-Left,Width,Height,slots.CellWidth,Px(1)) : Rectangle.Empty;
+        if(shell && !shellHighlight.IsEmpty && unchecked(now-lastShellMove)<60) return;
+        SetHover(inside,shell ? HighlightAt(p.X-Left,Width,Height,slots.CellWidth,Px(1)) : Rectangle.Empty);
+        if(inside && !shell) hint.Update(this,p,now,tip,scale);
+        else hint.Hide();
+    }
+    void SetHover(bool inside,Rectangle highlight)
+    {
         if(hover!=inside || shellHighlight!=highlight)
         {
             hover=inside;
             shellHighlight=highlight;
-            PaintLayer();
+            PaintLayer(true);
         }
-        if(inside && !shell) hint.Update(this,p,now,tip,scale);
-        else hint.Hide();
     }
     protected override void OnMouseUp(MouseEventArgs e)
     {
@@ -551,14 +574,42 @@ internal sealed class Indicator : Form
     }
 
     string drawnTip;
-    void PaintLayer()
+    // Warm one frame per idle tick, outside the time-critical taskbar show path.
+    void PrepareNextFrame()
+    {
+        int cell=slots.CellWidth;
+        if(cell<=0 || hotFrames.Count>=Width/cell) return;
+        for(int x=0;x<Width;x+=cell)
+        {
+            var area=HighlightAt(x,Width,Height,cell,Px(1));
+            if(area.IsEmpty || hotFrames.ContainsKey(area)) continue;
+            hotFrames[area]=DrawStrip(true,keysLight,mouseLight,area);
+            break;
+        }
+    }
+    void ClearFrames()
+    {
+        foreach(var frame in hotFrames.Values) frame.Dispose();
+        hotFrames.Clear();
+    }
+    void PaintLayer(bool hoverOnly=false)
     {
         if(closing || !Visible || IsDisposed) return;
-        using(var image=DrawStrip(hover,keysLight,mouseLight,shellHighlight))
+        if(!hoverOnly) ClearFrames();
+        Bitmap image;
+        if(hover && !shellHighlight.IsEmpty)
         {
-            if(WindowSurface.Upload(Handle,image,Location,255)) drawnTip=tip;
-            else { slots.Clear(); InTray=false; RestorePosition(); Hide(); compact.Visible=true; }
+            if(!hotFrames.TryGetValue(shellHighlight,out image))
+                hotFrames[shellHighlight]=image=DrawStrip(true,keysLight,mouseLight,shellHighlight);
+            UploadFrame(image);
+            return;
         }
+        using(image=DrawStrip(hover,keysLight,mouseLight)) UploadFrame(image);
+    }
+    void UploadFrame(Bitmap image)
+    {
+        if(WindowSurface.Upload(Handle,image,Location,255)) drawnTip=tip;
+        else { slots.Clear(); InTray=false; RestorePosition(); Hide(); compact.Visible=true; }
     }
     protected override void Dispose(bool disposing)
     {
@@ -569,6 +620,7 @@ internal sealed class Indicator : Form
             if(barHook!=IntPtr.Zero) UnhookWinEvent(barHook);
             transition.Dispose();
             follow.Dispose();
+            ClearFrames();
             slots.Dispose();
             RestorePosition();
             hint.Dispose();

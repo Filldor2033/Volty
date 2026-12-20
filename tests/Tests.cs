@@ -423,6 +423,13 @@ class Tests
                 Check(strip.Tip.Contains("12% • от батареи"));
                 if(strip.InTray)
                 {
+                    var highlights=new System.Collections.Generic.HashSet<Rectangle>();
+                    for(int i=1;i<=5;i++)
+                    {
+                        SendMessage(strip.Handle,TrayCell.Callback,(IntPtr)i,(IntPtr)0x200);
+                        if(!strip.PreviewHighlight.IsEmpty) highlights.Add(strip.PreviewHighlight);
+                    }
+                    if(strip.Width==120) Check(highlights.Count==5);
                     foreach(var msg in new[]{0x202,0x203,0x200})
                         SendMessage(strip.Handle,TrayCell.Callback,(IntPtr)1,(IntPtr)msg);
                     Check(!tray.Menu.Visible && tray.Window==null);
