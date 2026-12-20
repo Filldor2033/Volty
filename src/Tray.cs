@@ -10,7 +10,7 @@ using System.Reflection;
 [assembly: AssemblyTitle(Tray.AppName)]
 [assembly: AssemblyProduct(Tray.AppName)]
 [assembly: AssemblyDescription("Заряд беспроводных устройств в трее Windows")]
-[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyVersion("1.5.1.0")]
 
 internal sealed class Tray : ApplicationContext
 {
@@ -112,16 +112,42 @@ internal sealed class Tray : ApplicationContext
         return !Stale[index] && Last[index]!=null && Last[index].Charging;
     }
 
-    internal string Summary()
+    // NOTIFYICONDATA.szTip holds 127 UTF-16 characters plus the terminator.
+    // Reserve room for both readings before shortening a long model name.
+    internal static string FitTip(string name,string status,string otherName,string otherStatus)
+    {
+        int lines=(name.Length>0?1:0)+(otherName.Length>0?1:0);
+        int room=127-AppName.Length-lines-status.Length-otherStatus.Length;
+        if(name.Length+otherName.Length>room)
+        {
+            int first=Math.Max(room/2,room-otherName.Length);
+            name=Shorten(name,first);
+            otherName=Shorten(otherName,room-name.Length);
+        }
+        return AppName+(name.Length==0?"":"\n"+name+status)+(otherName.Length==0?"":"\n"+otherName+otherStatus);
+    }
+
+    static string Shorten(string text,int limit)
+    {
+        if(text.Length<=limit) return text;
+        int end=limit-1;
+        if(end>0 && char.IsHighSurrogate(text[end-1])) end--;
+        return text.Substring(0,end)+"…";
+    }
+
+    internal string Summary(bool compact=false)
     {
         if (Mask==0) return AppName+" • Настройки";
-        string result=AppName;
+        var names=new[]{"",""};
+        var states=new[]{"",""};
         for(int i=1;i>=0;i--)
         {
             if ((Mask&(1<<i))==0) continue;
             Reading r=Last[i];
-            string text=DeviceName(i)+" • ";
-            if(r==null) text+=CheckedAt==DateTime.MinValue?"Проверяем…":"Нет данных";
+            names[i]=compact?Kinds[i]:DeviceName(i);
+            string text=" • ";
+            if(r==null) text+=compact?"—":CheckedAt==DateTime.MinValue?"Проверяем…":"Нет данных";
+            else if(compact) text+=r.Percent+(Stale[i]?" на "+r.At.ToString("HH:mm"):r.Charging?" ⚡":"");
             else
             {
                 text+=r.Level.HasValue?r.Percent:"процент недоступен";
@@ -130,11 +156,12 @@ internal sealed class Tray : ApplicationContext
                 {
                     if(r.Wired) text+=" • USB";
                     if(r.Charging) text+=" • заряжается";
+                    else if(r.ChargeState.HasValue) text+=r.Wired?" • без зарядки":" • от батареи";
                 }
             }
-            result+="\n"+text;
+            states[i]=text;
         }
-        return result;
+        return FitTip(names[1],states[1],names[0],states[0]);
     }
 
     internal void Apply(Reading[] sample, DateTime now)

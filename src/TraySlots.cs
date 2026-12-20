@@ -15,7 +15,7 @@ internal sealed class TraySlots : IDisposable
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr w,int msg,IntPtr wp,IntPtr lp,int flags,int time,out IntPtr result);
     [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
     readonly List<TrayCell> slots=new List<TrayCell>();
-    readonly string prefix=Tray.AppName+" · Индикатор ";
+    string tip=Tray.AppName;
     readonly Icon empty;
     readonly Control owner;
     readonly Icon mark;
@@ -44,6 +44,21 @@ internal sealed class TraySlots : IDisposable
         IntPtr r;
         return SendMessageTimeout(h,id,(IntPtr)from,(IntPtr)to,2,200,out r)==IntPtr.Zero ? -1:r.ToInt32();
     }
+    internal void SetTip(string value)
+    {
+        if(tip==value) return;
+        tip=value;
+        foreach(var slot in slots.ToArray()) slot.SetTip(value);
+    }
+
+    // Identify our pins by their shell rectangles, independent of the live
+    // tooltip, device names, language, or the user's icon ordering.
+    bool Owns(Rectangle bounds)
+    {
+        if(bounds.IsEmpty) return false;
+        foreach(var slot in slots) if(slot.Location()==bounds) return true;
+        return false;
+    }
     void Resize(int n)
     {
         while(slots.Count>n)
@@ -55,7 +70,7 @@ internal sealed class TraySlots : IDisposable
         }
         while(slots.Count<n)
         {
-            slots.Add(new TrayCell(owner,slots.Count,empty,prefix+(slots.Count+1)));
+            slots.Add(new TrayCell(owner,slots.Count,empty,tip));
         }
     }
     internal void Clear()
@@ -97,7 +112,7 @@ internal sealed class TraySlots : IDisposable
                 acc.accLocation(out x,out y,out w,out h,lastAnchor+1);
                 string name=acc.get_accName(lastAnchor+1)??"";
                 if(MicPriority(name)>0 && x==last.Right && y==last.Top &&
-                   (acc.get_accName(lastAnchor)??"").StartsWith(prefix,StringComparison.Ordinal))
+                   Owns(new Rectangle(x-w,y,w,h)))
                 {
                     result=last;
                     return true;
@@ -111,6 +126,8 @@ internal sealed class TraySlots : IDisposable
                 var rects=new Rectangle[n];
                 var own=new bool[n];
                 var visible=new List<int>();
+                var cells=new HashSet<Rectangle>();
+                foreach(var slot in slots) cells.Add(slot.Location());
                 for(int i=0;i<n;i++)
                 {
                     int x,y,w,h;
@@ -118,8 +135,8 @@ internal sealed class TraySlots : IDisposable
                     if(w<=0 || h<=0) continue;
                     rects[i]=new Rectangle(x,y,w,h);
                     visible.Add(i);
+                    if(cells.Contains(rects[i])) {own[i]=true;mine++;continue;}
                     string name=acc.get_accName(i+1)??"";
-                    if(name.StartsWith(prefix,StringComparison.Ordinal)) {own[i]=true;mine++;continue;}
                     string label=name.ToLowerInvariant();
                     int score=MicPriority(label);
                     if(score>priority) {mic=i; priority=score;}
@@ -167,8 +184,10 @@ internal sealed class TraySlots : IDisposable
                 int from=-1;
                 for(int j=0;j<visible.Count;j++)
                     if(own[visible[j]] && (j<start || j>end)) {from=visible[j]; break;}
-                if(from<0 || Message(toolbar,TB_BUTTONCOUNT)!=n ||
-                   !(acc.get_accName(from+1)??"").StartsWith(prefix,StringComparison.Ordinal)) return false;
+                if(from<0 || Message(toolbar,TB_BUTTONCOUNT)!=n) return false;
+                int left,top,cw,ch;
+                acc.accLocation(out left,out top,out cw,out ch,from+1);
+                if(!Owns(new Rectangle(left,top,cw,ch))) return false;
                 // Moving from the left reduces the anchor's index by one.
                 if(Message(toolbar,TB_MOVEBUTTON,from,from<anchor?anchor-1:anchor)!=1) return false;
             }

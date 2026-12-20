@@ -3,8 +3,8 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-// A cell is identified by our window and a stable ID. The overlay handles
-// input for the whole strip, so individual cells have no mouse callbacks.
+// Explorer can receive hover before the overlay after Start opens.
+// Each backing icon therefore has the same useful tooltip as the overlay.
 internal sealed class TrayCell : IDisposable
 {
     const int Add=0, Modify=1, Remove=2;
@@ -28,8 +28,23 @@ internal sealed class TrayCell : IDisposable
     [DllImport("shell32.dll",CharSet=CharSet.Unicode)]
     static extern bool Shell_NotifyIcon(int action,[In] ref Data data);
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct Identifier
+    {
+        public int size;
+        public IntPtr window;
+        public uint id;
+        public Guid guid;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Bounds {public int left,top,right,bottom;}
+    [DllImport("shell32.dll")]
+    static extern int Shell_NotifyIconGetRect(ref Identifier identifier,out Bounds bounds);
+
     const uint UseGuid=0x20;
     Data data;
+    Identifier identifier;
+    bool registered,disposed;
     internal TrayCell(Control owner,int index,Icon icon,string label)
     {
         data=new Data { size=Marshal.SizeOf(typeof(Data)),window=owner.Handle,
@@ -40,13 +55,37 @@ internal sealed class TrayCell : IDisposable
         data.flags=IconAndTip;
         data.guid=Guid.Empty;
 #endif
-        Shell_NotifyIcon(Add,ref data);
+        identifier=new Identifier {size=Marshal.SizeOf(typeof(Identifier)),window=data.window,id=data.id,guid=data.guid};
+        registered=Shell_NotifyIcon(Add,ref data);
+    }
+    internal Rectangle Location()
+    {
+        Bounds b;
+        if(disposed || Shell_NotifyIconGetRect(ref identifier,out b)!=0 ||
+            b.right<=b.left || b.bottom<=b.top) return Rectangle.Empty;
+        return Rectangle.FromLTRB(b.left,b.top,b.right,b.bottom);
+    }
+    internal void SetTip(string tip)
+    {
+        if(registered && data.tip==tip) return;
+        data.tip=tip;
+        Send();
     }
     internal void Update(Icon icon,bool force)
     {
-        if(!force && data.icon==icon.Handle) return;
+        if(!force && registered && data.icon==icon.Handle) return;
         data.icon=icon.Handle;
-        if(!Shell_NotifyIcon(Modify,ref data)) Shell_NotifyIcon(Add,ref data);
+        Send();
     }
-    public void Dispose() { Shell_NotifyIcon(Remove,ref data); }
+    void Send()
+    {
+        if(disposed) return;
+        registered=Shell_NotifyIcon(Modify,ref data) || (!disposed && Shell_NotifyIcon(Add,ref data));
+    }
+    public void Dispose()
+    {
+        if(disposed) return;
+        disposed=true;
+        Shell_NotifyIcon(Remove,ref data);
+    }
 }

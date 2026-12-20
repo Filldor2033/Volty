@@ -43,6 +43,34 @@ class Tests
         }
         Console.WriteLine("Visibility restored at "+target);
     }
+    static void CheckShellTips(Indicator strip)
+    {
+        if(!strip.InTray) return;
+        var toolbar=FindWindow("Shell_TrayWnd",null);
+        foreach(string cls in new[]{"TrayNotifyWnd","SysPager","ToolbarWindow32"})
+            toolbar=FindWindowEx(toolbar,IntPtr.Zero,cls,null);
+        var id=typeof(IAccessible).GUID;
+        IAccessible acc;
+        Check(AccessibleObjectFromWindow(toolbar,0xfffffffc,ref id,out acc)==0);
+        try
+        {
+            int width=0,count=0;
+            for(int i=1;i<=acc.accChildCount;i++)
+            {
+                int x,y,w,h;
+                acc.accLocation(out x,out y,out w,out h,i);
+                if(w<=0 || h<=0 || x<strip.Left || x+w>strip.Right) continue;
+                string text=(acc.get_accName(i)??"").Replace("\r\n","\n");
+                if(text!=strip.Tip) throw new Exception("Unexpected shell tip at "+x+": "+text);
+                width+=w;
+                count++;
+            }
+            Check(width==strip.Width && count>0);
+            Console.WriteLine("Shared shell tooltip verified for {0} cells",count);
+        }
+        finally { Marshal.ReleaseComObject(acc); }
+    }
+
     static void CheckOrder(Indicator strip)
     {
         Check(IsInline(strip));
@@ -239,6 +267,10 @@ class Tests
         Tray.SetProcessDPIAware();
         CheckWindowsBatteries();
         CheckUsb();
+        string longName=new string('A',100);
+        string fitted=Tray.FitTip(longName," • 100% • заряжается",longName," • 76% • от батареи");
+        Check(fitted.Length==127 && fitted.Contains("100% • заряжается") && fitted.EndsWith("76% • от батареи"));
+        Check(Tray.FitTip("","",longName," • 33%").Equals("Volty\n"+longName+" • 33%"));
         byte[] mouse = Packet("11-06-37-38-50-41-1C-05-05-00-09-54-00-54-00-00-00-00-00-00-00");
         for (int i=1;i<mouse.Length;i++) mouse[i]^=255;
         Check(Batteries.ParseMouse(mouse).Level==84);
@@ -322,6 +354,10 @@ class Tests
                 tray.Apply(new[]{new Reading(84,null,"Example Mouse"),new Reading(12,false,"Example Keyboard")},DateTime.Now);
                 Check(strip.Text=="Volty" && tray.Menu.AccessibleName=="Volty");
                 Check(strip.Tip.StartsWith("Volty\nExample Keyboard") && strip.Tip.EndsWith("Example Mouse • 84%"));
+                Check(strip.Tip.Contains("12% • от батареи"));
+                CheckShellTips(strip);
+                CheckVisibility(strip);
+                CheckShellTips(strip);
                 Application.DoEvents();
                 for(int x=2;x<strip.Width;x+=4)
                     Check(WindowFromPoint(strip.PointToScreen(new Point(x,strip.Height/2)))==strip.Handle);
@@ -383,6 +419,7 @@ class Tests
                 Check(!tray.Stale[1] && tray.IsCharging(1) && tray.Last[1].Percent=="—");
                 Check(strip.Tip.Contains("процент недоступен • USB • заряжается") && !strip.Tip.Contains("43%"));
                 Check(strip.Tip.Contains("80% • USB • заряжается"));
+                CheckShellTips(strip);
                 using(var wired=tray.Window.SurfaceLayer.Render()) wired.Save("Wired.png");
                 using(var icons=strip.DrawStrip(false,false)) icons.Save("WiredTray.png");
                 tray.Apply(new Reading[2],DateTime.Now.AddSeconds(1));
@@ -523,9 +560,12 @@ class Tests
                 CheckOrder(strip);
                 tray.Apply(new[]{new Reading(55,null,"Test Mouse"),new Reading(50,null,"Test Keyboard")},DateTime.Now);
                 s[0].Checked=false; Check(tray.Mask==2 && !strip.Tip.Contains("Test Mouse"));
+                CheckShellTips(strip);
                 s[1].Checked=false; Check(tray.Mask==0 && strip.Visible);
                 Check(strip.Tip=="Volty • Настройки");
+                CheckShellTips(strip);
                 s[0].Checked=true; Check(tray.Mask==1 && strip.Tip.Contains("Test Mouse") && !strip.Tip.Contains("Test Keyboard"));
+                CheckShellTips(strip);
                 tray.Window.Placement.Checked=false;
                 tray.Window.CloseButton.PerformClick();
                 Check(tray.Window.IsDisposed);

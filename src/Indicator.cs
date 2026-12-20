@@ -186,10 +186,10 @@ internal sealed class Indicator : Form
         if(tip!=value)
         {
             tip=value;
+            slots.SetTip(tip);
             hint.SetToolTip(this,tip);
             AccessibleName=tip.Replace("\n",", ");
-            string shortText=tip.Replace("\n","  ");
-            compact.Text=shortText.Length>63?shortText.Substring(0,62)+"…":shortText;
+            compact.Text=tip.Length<=63?tip:owner.Summary(true);
         }
         if (owner.Menu.Visible) recheck=DateTime.MinValue;
         else Align(true);
