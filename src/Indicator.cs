@@ -1,0 +1,381 @@
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using Microsoft.Win32;
+using Accessibility;
+
+// One per-pixel-alpha surface with a single hit target, aligned with the taskbar.
+internal sealed class Indicator : Form
+{
+    readonly Tray owner;
+    readonly Timer follow=new Timer { Interval=300 };
+    readonly ToolTip hint=new ToolTip { ShowAlways=true, InitialDelay=420, AutoPopDelay=10000 };
+    readonly NotifyIcon compact;
+    readonly Icon mark;
+    bool hover,light,keysLight,mouseLight,aligning,realign,closing;
+    float scale=1;
+    Rectangle lastTray, lastArea;
+    DateTime recheck;
+    bool room;
+    readonly TraySlots slots;
+    DateTime nextAttempt;
+    internal bool InTray {get; private set;}
+    internal bool BeforeArrow {get; private set;}
+    internal bool BeforeMic { get {return InTray && slots.BeforeMic;} }
+    internal int InlineStart {get; private set;}
+    IntPtr shiftedTray, originalPrevious;
+    int gap;
+    DateTime retryAfter;
+    string tip="";
+    internal string Tip {get {return tip;}}
+    internal bool Compact {get {return compact.Visible;}}
+
+    internal Indicator(Tray tray)
+    {
+        owner=tray;
+        FormBorderStyle=FormBorderStyle.None;
+        ShowInTaskbar=false;
+        StartPosition=FormStartPosition.Manual;
+        AutoScaleMode=AutoScaleMode.None;
+        TopMost=true;
+        Text=Tray.AppName;
+        mark=Art.Logo(SystemInformation.SmallIconSize.Width);
+        slots=new TraySlots(this,mark);
+        compact=new NotifyIcon {Icon=mark,ContextMenuStrip=tray.Menu};
+        follow.Tick+=delegate { Align(false); };
+        follow.Start();
+    }
+    protected override bool ShowWithoutActivation {get {return true;}}
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp=base.CreateParams;
+            cp.ExStyle|=0x80000|0x08000000|0x80; // layered, no activation, tool window
+            return cp;
+        }
+    }
+    protected override void OnPaintBackground(PaintEventArgs e) {}
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        base.OnMouseEnter(e);
+        hover=true;
+        PaintLayer();
+    }
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        hover=false;
+        PaintLayer();
+    }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if(e.Button!=MouseButtons.Right || !ClientRectangle.Contains(e.Location)) return;
+        hint.Hide(this);
+        SetForegroundWindow(Handle);
+        Point p=PointToScreen(e.Location);
+        bool above=p.Y>Screen.FromControl(this).Bounds.Top+Screen.FromControl(this).Bounds.Height/2;
+        owner.Menu.Show(p,above ? ToolStripDropDownDirection.AboveLeft : ToolStripDropDownDirection.BelowLeft);
+    }
+    internal void UpdateValues()
+    {
+        if(closing || IsDisposed) return;
+        string value=owner.Summary();
+        if(tip!=value)
+        {
+            tip=value;
+            hint.SetToolTip(this,tip);
+            AccessibleName=tip.Replace("\n",", ");
+            string shortText=tip.Replace("\n","  ");
+            compact.Text=shortText.Length>63?shortText.Substring(0,62)+"…":shortText;
+        }
+        if (owner.Menu.Visible) recheck=DateTime.MinValue;
+        else Align(true);
+    }
+
+    static IntPtr Child(IntPtr h,string name)
+    {
+        return h==IntPtr.Zero ? IntPtr.Zero:FindWindowEx(h,IntPtr.Zero,name,null);
+    }
+
+    // Query only button positions so we can leave the task buttons untouched.
+    static bool HasRoom(IntPtr bar,Rectangle area,int width)
+    {
+        IntPtr list=Child(Child(Child(bar,"ReBarWindow32"),"MSTaskSwWClass"),"MSTaskListWClass");
+        if(list==IntPtr.Zero) return false;
+        IAccessible buttons=null;
+        try
+        {
+            Guid iid=typeof(IAccessible).GUID;
+            if(AccessibleObjectFromWindow(list,0xfffffffc,ref iid,out buttons)!=0 || buttons==null) return false;
+            int last=area.Left;
+            int count=buttons.accChildCount;
+            for(int i=1;i<=count;i++)
+            {
+                int x,y,w,h;
+                buttons.accLocation(out x,out y,out w,out h,i);
+                if(w<=0 || h<=0) continue;
+                last=Math.Max(x+w,last);
+            }
+            return area.Right-last>=width;
+        }
+        catch(COMException) { return false; }
+        catch(ArgumentException) { return false; }
+        finally { if(buttons!=null && Marshal.IsComObject(buttons)) Marshal.ReleaseComObject(buttons); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct Rect { public int l,t,r,b; public Rectangle Value {get {return Rectangle.FromLTRB(l,t,r,b);}} }
+    // Win10: move the single notification container over unused task-list space.
+    // Keep Explorer's sizes unchanged. Move it back only if it is still where we put it.
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,int cmd);
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h);
+    const int MoveOnly=0x1|0x10|0x200;
+    internal void RestorePosition()
+    {
+        if(shiftedTray==IntPtr.Zero) return;
+        IntPtr bar=FindWindow("Shell_TrayWnd",null);
+        Rect a,b;
+        if(Child(bar,"TrayNotifyWnd")==shiftedTray && GetWindowRect(bar,out a) && GetWindowRect(shiftedTray,out b))
+        {
+            bool correct=a.r-b.r==gap;
+            bool sibling=originalPrevious!=IntPtr.Zero && GetParent(originalPrevious)==bar;
+            SetWindowPos(shiftedTray,originalPrevious,a.r-a.l-(b.r-b.l),b.t-a.t,0,0,
+                MoveOnly | (correct?0:2) | (sibling?0:4));
+        }
+        shiftedTray=originalPrevious=IntPtr.Zero;
+        gap=0;
+    }
+    bool Reserve(IntPtr handle,Rectangle area,Rectangle tray,int width)
+    {
+        if(shiftedTray!=IntPtr.Zero && shiftedTray!=handle) RestorePosition();
+        int existing=area.Right-tray.Right;
+        if(existing==width && shiftedTray==handle && gap==width) return true;
+        if(DateTime.UtcNow<retryAfter || (existing!=0 && (shiftedTray!=handle || existing!=gap))) return false;
+        if(shiftedTray==IntPtr.Zero) originalPrevious=GetWindow(handle,3);
+        int x=area.Width-width-tray.Width;
+        if(!SetWindowPos(handle,IntPtr.Zero,x,tray.Top-area.Top,0,0,MoveOnly))
+        {
+            retryAfter=DateTime.UtcNow.AddSeconds(5);
+            return false;
+        }
+        shiftedTray=handle;
+        gap=width;
+        Rect placed;
+        if(GetWindowRect(handle,out placed) && placed.r==area.Right-width) return true;
+        RestorePosition();
+        retryAfter=DateTime.UtcNow.AddSeconds(5);
+        return false;
+    }
+
+    void Align(bool changed)
+    {
+        if(closing || IsDisposed || owner.Menu.Visible) return;
+        // Explorer and accessibility callbacks can re-enter the message loop.
+        // Coalesce a pending device change without nesting two slot updates.
+        if(aligning) {realign|=changed; return;}
+        aligning=true;
+        try
+        {
+            do
+            {
+                realign=false;
+                AlignCore(changed);
+                changed=true;
+            } while(realign && !closing && !IsDisposed && !owner.Menu.Visible);
+        }
+        finally {aligning=false;}
+    }
+
+    void AlignCore(bool changed)
+    {
+        if(!owner.Inline) { if(InTray || slots.Overflow) slots.Clear(); InTray=BeforeArrow=false; nextAttempt=DateTime.MinValue; }
+        if(owner.Inline && shiftedTray!=IntPtr.Zero) RestorePosition();
+        IntPtr bar=FindWindow("Shell_TrayWnd",null);
+        IntPtr tray=Child(bar,"TrayNotifyWnd");
+        Rect a,b;
+        if(bar==IntPtr.Zero || !GetWindowRect(bar,out a) || !GetWindowRect(tray,out b) ||
+            a.Value.Width<=a.Value.Height || b.l-a.l<160)
+        {
+            RestorePosition(); slots.Clear(); InTray=false; Hide(); compact.Visible=true; return;
+        }
+        var area=a.Value;
+        var bounds=b.Value;
+        if(!IsWindowVisible(bar) || !Screen.FromHandle(bar).Bounds.Contains(new Point(bounds.Left+2,area.Top+area.Height/2)))
+        {
+            Hide(); return;
+        }
+        var anchor=WindowFromPoint(new Point(bounds.Left+2,area.Top+area.Height/2));
+        bool covered=GetAncestor(anchor,2)!=bar && anchor!=Handle;
+#if UI_PREVIEW
+        covered=false;
+#endif
+        // Register inline cells even when a fullscreen app currently covers
+        // the bar. Windows can then restore their individual visibility.
+        if(covered && !owner.Inline) { Hide(); return; }
+        bool sample=changed || DateTime.UtcNow>=recheck || bounds!=lastTray || area!=lastArea;
+        if(sample)
+        {
+            bool oldLight=light;
+            float oldScale=scale;
+            using(var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                light=key!=null && object.Equals(1,key.GetValue("SystemUsesLightTheme"));
+            scale=Math.Min(area.Height/26f,Math.Max(1f,GetDpiForWindow(bar)/96f));
+            var host=Child(Child(bar,"ReBarWindow32"),"MSTaskSwWClass");
+            Rect rect;
+            var space=GetWindowRect(host,out rect) ? rect.Value : area;
+            space.Width=Math.Min(space.Right,area.Right-bounds.Width)-space.Left;
+            room=owner.Inline && InTray || HasRoom(bar,space,Px(LogicalWidth));
+            recheck=DateTime.UtcNow.AddSeconds(3);
+            lastTray=bounds;
+            lastArea=area;
+            changed=changed || oldLight!=light || oldScale!=scale || drawnTip!=tip;
+        }
+        int w=Px(LogicalWidth);
+        Rectangle target=Rectangle.Empty;
+        if(owner.Inline && DateTime.UtcNow>=nextAttempt)
+        {
+            bool previousMic=BeforeMic;
+            bool previousArrow=BeforeArrow;
+            if(slots.Locate(tray,Math.Min(w,Px(120)),Px(1),sample,out target))
+            {
+                InlineStart=target.Left;
+                target=new Rectangle(target.Left,area.Top,target.Width,area.Height);
+                InTray=true;
+                BeforeArrow=false;
+            }
+            else
+            {
+                if(!slots.Overflow) slots.Clear();
+                nextAttempt=DateTime.UtcNow.AddMilliseconds(slots.Overflow?600:2000);
+                InTray=false;
+                BeforeArrow=true;
+                if(!GetWindowRect(tray,out b)) return;
+                bounds=b.Value;
+            }
+            if((previousMic!=BeforeMic || previousArrow!=BeforeArrow) && owner.Window!=null && !owner.Window.IsDisposed)
+                owner.Window.Panel.Invalidate();
+        }
+        if(covered) { Hide(); return; }
+        if(!InTray)
+        {
+            if(!room || (!owner.Inline && !Reserve(tray,area,bounds,w)))
+            {
+                RestorePosition();
+                Hide();
+                compact.Visible=true;
+                return;
+            }
+            target=new Rectangle((owner.Inline?bounds.Left:area.Right)-w,area.Top,w,area.Height);
+        }
+        compact.Visible=false;
+        if(Bounds!=target) { Bounds=target; changed=true; }
+        bool show=!Visible;
+        if(show) Show();
+        if(show || changed) PaintLayer();
+        if((show || sample) && Visible && !hover && SampleBackground()) PaintLayer();
+        if(Visible && !hover && !owner.Menu.Visible &&
+            GetAncestor(WindowFromPoint(new Point(target.Left+2,target.Top+target.Height/2)),2)==bar)
+            SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,0x13);
+    }
+    int ValueWidth(int index)
+    {
+        var r=owner.Last[index];
+        return r!=null && r.Level==100 ? 31 : 24;
+    }
+    internal int LogicalWidth
+    {
+        get
+        {
+            if(owner.Mask==0) return 34;
+            int width=owner.Mask==3 ? 28 : 16;
+            if((owner.Mask&2)!=0) width+=25+ValueWidth(1);
+            if((owner.Mask&1)!=0) width+=19+ValueWidth(0);
+            return width;
+        }
+    }
+    int Px(int n) {return (int)Math.Round(n*scale);}
+
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr window);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr window,IntPtr dc);
+    [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc,int x,int y);
+
+    // Check only two blank pixels per device inside our own transparent margin.
+    // Keep just the contrast choice. No screenshots or wallpaper data are saved.
+    bool Bright(IntPtr dc,int x,bool previous)
+    {
+        int lum=0;
+        foreach(int y in new[]{Top+Px(4),Bottom-Px(5)})
+        {
+            if(WindowFromPoint(new Point(x,y))!=Handle) return light;
+            uint rgb=GetPixel(dc,x,y);
+            if(rgb==0xffffffff) return light;
+            lum+=((int)(rgb&255)*2126+(int)((rgb>>8)&255)*7152+(int)((rgb>>16)&255)*722)/10000;
+        }
+        return lum/2>(previous?120:150);
+    }
+    bool SampleBackground()
+    {
+        IntPtr dc=GetDC(IntPtr.Zero);
+        if(dc==IntPtr.Zero) return false;
+        try
+        {
+            bool k=owner.Mask==3?Bright(dc,Left+Px(37),keysLight):false;
+            bool m=Bright(dc,owner.Mask==3?Right-Px(30):Left+Width/2,mouseLight);
+            if(owner.Mask!=3) k=m;
+            bool changed=k!=keysLight || m!=mouseLight;
+            keysLight=k;
+            mouseLight=m;
+            return changed;
+        }
+        finally { ReleaseDC(IntPtr.Zero,dc); }
+    }
+
+    internal Bitmap DrawStrip(bool hot,bool onLight,bool? mouseOnLight=null)
+    {
+        var result=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
+        using(var g=Graphics.FromImage(result))
+        {
+            // Alpha 1 keeps the gaps clickable without a visible background.
+            g.Clear(Color.FromArgb(hot?22:1,onLight?Color.Black:Color.White));
+            g.SmoothingMode=SmoothingMode.AntiAlias;
+            g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
+            g.ScaleTransform(scale,scale);
+            Art.Readout(g,owner,Width/(2*scale),Height/(2*scale),
+                onLight ? Color.Black:Color.White,(mouseOnLight??onLight) ? Color.Black:Color.White);
+        }
+        return result;
+    }
+
+    string drawnTip;
+    void PaintLayer()
+    {
+        if(closing || !Visible || IsDisposed) return;
+        using(var image=DrawStrip(hover,keysLight,mouseLight))
+        {
+            if(WindowSurface.Upload(Handle,image,Location,255)) drawnTip=tip;
+            else { slots.Clear(); InTray=false; RestorePosition(); Hide(); compact.Visible=true; }
+        }
+    }
+    protected override void Dispose(bool disposing)
+    {
+        if(disposing && !closing) { closing=true; follow.Dispose(); slots.Dispose(); RestorePosition(); hint.Dispose(); compact.Dispose(); mark.Dispose(); }
+        base.Dispose(disposing);
+    }
+
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int ht,int flags);
+    [DllImport("user32.dll")] static extern IntPtr FindWindow(string cls,string title);
+    [DllImport("user32.dll")] static extern IntPtr FindWindowEx(IntPtr h,IntPtr after,string cls,string title);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out Rect rect);
+    [DllImport("user32.dll")] static extern int GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point pt);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,int flag);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr w,uint id,ref Guid iid,[MarshalAs(UnmanagedType.Interface)] out IAccessible acc);
+}

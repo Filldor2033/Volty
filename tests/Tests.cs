@@ -1,0 +1,455 @@
+using System;
+using System.Linq;
+using System.Threading;
+using System.Windows.Forms;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using Accessibility;
+
+class Tests
+{
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point pt);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr FindWindow(string cls,string title);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out Rectangle coords);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h,int id,IntPtr wp,IntPtr lp);
+    [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr w,uint id,ref Guid iid,[MarshalAs(UnmanagedType.Interface)] out IAccessible acc);
+    static bool IsInline(Indicator strip)
+    {
+        if(strip.InTray) return strip.Left==strip.InlineStart && !strip.BeforeArrow;
+#if PIN_TEST
+        return false;
+#else
+        Rectangle bounds;
+        var tray=FindWindowEx(FindWindow("Shell_TrayWnd",null),IntPtr.Zero,"TrayNotifyWnd",null);
+        return strip.BeforeArrow && GetWindowRect(tray,out bounds) && strip.Right==bounds.X;
+#endif
+    }
+    static void CheckOrder(Indicator strip)
+    {
+        Check(IsInline(strip));
+        if(strip.BeforeArrow) { Console.WriteLine("Unpinned test binary before chevron at "+strip.Right); return; }
+        var toolbar=FindWindow("Shell_TrayWnd",null);
+        foreach(string cls in new[]{"TrayNotifyWnd","SysPager","ToolbarWindow32"})
+            toolbar=FindWindowEx(toolbar,IntPtr.Zero,cls,null);
+        var id=typeof(IAccessible).GUID;
+        IAccessible acc;
+        Check(AccessibleObjectFromWindow(toolbar,0xfffffffc,ref id,out acc)==0);
+        try
+        {
+            int? mic=null,net=null;
+            int best=0;
+            for(int i=1;i<=acc.accChildCount;i++)
+            {
+                int x,y,w,h;
+                acc.accLocation(out x,out y,out w,out h,i);
+                if(w<=0 || h<=0) continue;
+                string label=(acc.get_accName(i)??"").ToLowerInvariant();
+                int rank=TraySlots.MicPriority(label);
+                if(rank>best) {mic=x; best=rank;}
+                else if(label.Contains("интернет") || label.Contains("internet access") || label.Contains("сеть")) net=x;
+            }
+            Console.WriteLine("Charge right={0}, microphone left={1}, network left={2}",strip.Right,mic,net);
+            Check(strip.BeforeMic==mic.HasValue && strip.Right==(mic??net));
+        }
+        finally { Marshal.ReleaseComObject(acc); }
+    }
+    static void CheckIcons(Settings window)
+    {
+        for(int i=0;i<2;i++)
+        {
+            var handle=SendMessage(window.Handle,0x7f,new IntPtr(i),IntPtr.Zero);
+            Check(handle!=IntPtr.Zero);
+            using(var icon=Icon.FromHandle(handle))
+            {
+                Console.WriteLine("Window icon {0}: {1}",i,icon.Size);
+                Check(icon.Size==(i==0?SystemInformation.SmallIconSize:SystemInformation.IconSize));
+                using(var bitmap=icon.ToBitmap()) bitmap.Save(i==0?"SmallIcon.png":"TaskbarIcon.png");
+            }
+        }
+    }
+    static void Press(SettingsPanel panel,int x,int y)
+    {
+        float s=panel.Width/544f;
+        var lp=new IntPtr((int)(s*x)|((int)(s*(y-SettingsPanel.Offset))<<16));
+        SendMessage(panel.Handle,0x201,new IntPtr(1),lp);
+        SendMessage(panel.Handle,0x202,IntPtr.Zero,lp);
+        Application.DoEvents();
+    }
+
+    static void Capture(Settings window,string file)
+    {
+        var p=window.Panel;
+        window.Refresh();
+        Application.DoEvents();
+        Thread.Sleep(180);
+        var origin=p.PointToScreen(Point.Empty);
+        foreach(var point in new[]{new Point(5,5),new Point(p.Width-5,p.Height-5),new Point(p.Width/2,p.Height/2)})
+            if(WindowFromPoint(p.PointToScreen(point))!=p.Handle) {Console.WriteLine("Panel obscured: "+file);return;}
+        using(var live=new Bitmap(p.Width,p.Height))
+        using(var paint=Graphics.FromImage(live))
+        {
+            paint.CopyFromScreen(origin,Point.Empty,live.Size);
+            live.Save(file);
+            Console.WriteLine("Captured "+file);
+        }
+    }
+    static int TrayEdge()
+    {
+        Rectangle r;
+        Check(GetWindowRect(FindWindowEx(FindWindow("Shell_TrayWnd",null),IntPtr.Zero,"TrayNotifyWnd",null),out r));
+        return r.Width; // native RECT right
+    }
+    static void Check(bool success) { if (!success) throw new Exception("Test failed"); }
+    static void CheckMotion(Popup menu,bool show)
+    {
+        var limit=DateTime.UtcNow.AddSeconds(2);
+        bool intermediate=false;
+        bool animated=menu.Moving;
+        while(menu.Moving && DateTime.UtcNow<limit)
+        {
+            Application.DoEvents();
+            var alpha=menu.SurfaceLayer.Alpha;
+            if(alpha>0 && alpha<255) intermediate=true;
+            Thread.Sleep(5);
+        }
+        Application.DoEvents();
+        Console.WriteLine("Menu visible={0}, animated={1}, partial alpha={2}",menu.Visible,animated,intermediate);
+        Check(menu.Visible==show && !menu.Moving && (!animated || intermediate));
+    }
+    static void CheckCurves(Settings form)
+    {
+        foreach(float scale in new[]{1f,1.25f,1.5f,2f})
+        {
+            using(var b=new Bitmap((int)(324*scale),(int)(52*scale)))
+            using(var g=Graphics.FromImage(b))
+            {
+                g.Clear(Art.Card);
+                g.ScaleTransform(scale,scale);
+                g.TranslateTransform(-181,-305);
+                g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                form.DrawPosition(g,false);
+                int left=(int)(8*scale),top=(int)(8*scale);
+                int width=(int)Math.Floor(151*scale+.5),height=(int)(36*scale);
+                b.Save("Position"+(int)(100*scale)+".png");
+                int partial=0;
+                for(int y=0;y<8*scale;y++)
+                for(int x=0;x<8*scale;x++)
+                {
+                    int blue=b.GetPixel(left+x,top+y).B;
+                    // The exposed background on the outside also has its own radius.
+                    if(x+y<3*scale) continue;
+                    Check(blue==b.GetPixel(left+width-1-x,top+y).B);
+                    Check(blue==b.GetPixel(left+x,top+height-1-y).B);
+                    if(blue>Art.Ink.B && blue<Art.Tint[1].B) partial++;
+                }
+                Check(partial>=5 && b.GetPixel(left+width/2,top).B==Art.Tint[1].B);
+                Console.WriteLine("Scale {0}%: mirrored curves / {1} partial pixels",scale*100,partial);
+            }
+        }
+    }
+    static byte[] Packet(string hex) { return hex.Split('-').Select(s=>Convert.ToByte(s,16)).ToArray(); }
+
+    [STAThread]
+    static void Main(string[] args)
+    {
+        Tray.SetProcessDPIAware();
+        byte[] mouse = Packet("11-06-37-38-50-41-1C-05-05-00-09-54-00-54-00-00-00-00-00-00-00");
+        for (int i=1;i<mouse.Length;i++) mouse[i]^=255;
+        Check(Batteries.ParseMouse(mouse).Level==84);
+        mouse[12]=254; Check(Batteries.ParseMouse(mouse).Charging);
+        mouse[12]=255; Check(!Batteries.ParseMouse(mouse).Charging);
+        mouse[11]=255; Check(Batteries.ParseMouse(mouse).Level==0);
+        mouse[11]=0; Check(Batteries.ParseMouse(mouse)==null);
+        mouse[10]=254; mouse[11]=235; Check(Batteries.ParseMouse(mouse)==null);
+        Check(Batteries.ParseMouse(new byte[]{0x11,0xf9})==null);
+        Check(Batteries.ParseMouse(new byte[21])==null);
+        byte[] keys=Packet("00-55-10-14-00-00-01-00-00-00-00-00-92-45-0C-D6-80-15-01-00-00-07-00-22-00-02-0C-00-00-00-00-00-00");
+        Check(Batteries.ParseKeyboard(keys).Level==12);
+        keys[26]=100; keys[27]=1; Check(Batteries.ParseKeyboard(keys).Charging);
+        keys[26]=101; Check(Batteries.ParseKeyboard(keys)==null);
+        keys[26]=42; keys[15]=0; Check(Batteries.ParseKeyboard(keys)==null);
+        Check(Batteries.ParseKeyboard(new byte[10])==null);
+        Console.WriteLine("Parser tests passed");
+        if(args.Contains("live"))
+        {
+            for (int i=0;i<5;i++)
+            {
+                var values=Batteries.Scan();
+                Console.WriteLine("Mouse / Keyboard: "+string.Join(" / ",values.Select(r=>r==null?"--":r.Level+"% "+(r.Charging?"charging":"battery"))));
+                Thread.Sleep(1000);
+            }
+        }
+        if(args.Contains("ui"))
+        {
+            // Run a real STA message loop and let WinForms tear it down
+            // before the test process and the CLR begin shutting down.
+            var ui=new Thread(RunUI);
+            ui.SetApartmentState(ApartmentState.STA);
+            ui.Start();
+            ui.Join();
+            Console.WriteLine("UI thread released");
+        }
+    }
+
+    static void RunUI()
+    {
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        EventHandler start=null;
+        start=delegate {
+            Application.Idle-=start;
+            try { TestTray(); }
+            finally { Application.ExitThread(); }
+        };
+        Application.Idle+=start;
+        Application.Run();
+    }
+
+    static void TestTray()
+    {
+        int original=TrayEdge();
+        string file=Path.GetFullPath(Guid.NewGuid()+".test.ini");
+        try
+        {
+            using (var tray=new Tray(file))
+            {
+                var strip=tray.Strip;
+                Console.WriteLine("Strip "+strip.Bounds+" visible "+strip.Visible+" compact "+strip.Compact);
+                Check(tray.Inline && IsInline(strip) && TrayEdge()==original);
+                Check(tray.SetPosition(false) && strip.Right==original && TrayEdge()==strip.Left);
+                Check(tray.SetPosition(true) && IsInline(strip) && TrayEdge()==original);
+                Check(tray.Mask==3 && strip.Visible && !strip.Compact);
+                Check(tray.Menu.Items.Count==2 && tray.Menu.Items[0].Text=="Настройки" && tray.Menu.Items[1].Text=="Выход");
+                var mouseUp=typeof(Indicator).GetMethod("OnMouseUp",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance);
+                foreach(int n in new[]{1,2})
+                {
+                    mouseUp.Invoke(strip,new object[]{new MouseEventArgs(MouseButtons.Left,n,10,10,0)});
+                    Check(tray.Window==null && !tray.Menu.Visible);
+                }
+                tray.Apply(new[]{new Reading(84,false),new Reading(12,false)},DateTime.Now);
+                Check(strip.Text=="Volty" && tray.Menu.AccessibleName=="Volty");
+                Check(strip.Tip.StartsWith("Volty\nType 84") && strip.Tip.EndsWith("84%"));
+                Application.DoEvents();
+                for(int x=2;x<strip.Width;x+=4)
+                    Check(WindowFromPoint(strip.PointToScreen(new Point(x,strip.Height/2)))==strip.Handle);
+                using(var b=new Bitmap(strip.Width,strip.Height))
+                using(var g=Graphics.FromImage(b))
+                {
+                    using(var frame=strip.DrawStrip(false,false))
+                    {
+                        g.Clear(Color.FromArgb(32,32,32));
+                        g.DrawImageUnscaled(frame,0,0);
+                    }
+                    b.Save("OnTaskbar.png");
+                }
+                mouseUp.Invoke(strip,new object[]{new MouseEventArgs(MouseButtons.Right,1,25,20,0)});
+                Application.DoEvents();
+                Check(tray.Menu.Visible);
+                Console.WriteLine("Menu "+tray.Menu.Bounds+" items "+tray.Menu.Items[0].Bounds+" and "+tray.Menu.Items[1].Bounds);
+                tray.Menu.Items[0].Select();
+                CheckMotion(tray.Menu,true);
+                using(var b=tray.Menu.SurfaceLayer.Render())
+                {
+                    Check(b.GetPixel(0,0).A==0 && b.GetPixel(b.Width/2,1).A==255);
+                    b.Save("Popup.png");
+                }
+                tray.Menu.Close(ToolStripDropDownCloseReason.AppClicked);
+                CheckMotion(tray.Menu,false);
+                Check(tray.Window==null);
+                mouseUp.Invoke(strip,new object[]{new MouseEventArgs(MouseButtons.Right,1,25,20,0)});
+                CheckMotion(tray.Menu,true);
+                var button=tray.Menu.Items[0].Bounds;
+                var where=new IntPtr((button.Top+button.Height/2)*65536+button.Width/2);
+                SendMessage(tray.Menu.Handle,0x200,IntPtr.Zero,where);
+                SendMessage(tray.Menu.Handle,0x201,new IntPtr(1),where);
+                SendMessage(tray.Menu.Handle,0x202,IntPtr.Zero,where);
+                CheckMotion(tray.Menu,false);
+                DateTime until=DateTime.Now.AddSeconds(6);
+                while(tray.Busy && DateTime.Now<until) { Application.DoEvents(); Thread.Sleep(20); }
+                Check(!tray.Busy && tray.Window.Visible);
+                Check(tray.Window.Text=="Volty — Настройки" && Application.ProductName=="Volty");
+                CheckIcons(tray.Window);
+                Check(tray.Window.FormBorderStyle==FormBorderStyle.None);
+                Check(tray.Window.Placement.Checked);
+                CheckCurves(tray.Window);
+                tray.Window.TopMost=true;
+                tray.Window.BringToFront();
+                Capture(tray.Window,"FirstOpen.png");
+                Press(tray.Window.Panel,224,125);
+                Check(tray.Mask==1);
+                Capture(tray.Window,"FirstToggle.png");
+                Press(tray.Window.Panel,224,125);
+                Check(tray.Mask==3);
+                var stable=DateTime.UtcNow.AddMilliseconds(2400);
+                while(DateTime.UtcNow<stable) {Application.DoEvents();Thread.Sleep(30);}
+                Check(strip.Visible && IsInline(strip));
+                CheckOrder(strip);
+                tray.Apply(new[]{new Reading(84,true),new Reading(10,true)},DateTime.Now);
+                tray.Window.Theme.PerformClick();
+                tray.Window.Refresh();
+                tray.Window.Theme.PerformClick();
+                tray.Window.Refresh();
+                for(int pass=0;pass<2;pass++)
+                using(var bitmap=new Bitmap(tray.Window.Width,tray.Window.Height))
+                {
+                    tray.Window.Refresh();
+                    Application.DoEvents();
+                    Thread.Sleep(150);
+                    tray.Window.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));
+                    Capture(tray.Window,pass==0?"PanelDark.png":"PanelLight.png");
+                    var bar=bitmap.GetPixel(bitmap.Width/2,18);
+                    Check(pass==0 ? bar.R<60 : bar.R>230);
+                    foreach(var control in new[]{tray.Window.Theme,tray.Window.Minimize,tray.Window.CloseButton})
+                        Check(control.BackColor.ToArgb()==bar.ToArgb());
+                    Check(tray.Window.Panel.Controls.Count==0);
+                    foreach(var toggle in tray.Window.Toggles)
+                    {
+                        var rect=toggle.Bounds;
+                        rect.Offset(0,43);
+                        if(toggle.Checked)
+                        {
+                            var track=bitmap.GetPixel(rect.Left+rect.Width/4,rect.Top+rect.Height/2);
+                            Check(track.B>track.G && track.G>track.R && track.ToArgb()==(pass==0?Art.Tint[1]:Art.Blue).ToArgb());
+                        }
+                        var left=bitmap.GetPixel(rect.Left,rect.Top+rect.Height/2);
+                        var outside=bitmap.GetPixel(rect.Left-1,rect.Top+rect.Height/2);
+                        Check(Math.Abs(left.R-outside.R)<5 && Math.Abs(left.B-outside.B)<5);
+                    }
+                    using(var masked=tray.Window.SurfaceLayer.Render())
+                    {
+                        Check(masked.GetPixel(0,0).A==0 && masked.GetPixel(25,1).A==255);
+                        float scale=masked.Width/544f;
+                        foreach(int center in new[]{84,325})
+                        {
+                            int colored=0;
+                            for(int y=164;y<=190;y++)
+                            for(int x=center-10;x<=center+10;x++)
+                            {
+                                Color pixel=masked.GetPixel((int)(x*scale),(int)(y*scale));
+                                if(pixel.G-pixel.R>40) colored++;
+                            }
+                            Console.WriteLine("Device artwork at {0}: {1} accent pixels",center,colored);
+                            Check(colored>80);
+                        }
+                        masked.Save(pass==0?"Preview.png":"Light.png");
+                        var box=tray.Window.Toggles[1].Bounds;
+                        box.Offset(0,43);
+                        box.Inflate(8,6);
+                        using(var clip=masked.Clone(box,masked.PixelFormat)) clip.Save(pass==0?"Toggle.png":"ToggleLight.png");
+                    }
+                    if(pass==0)
+                    {
+                        Press(tray.Window.Panel,418,331);
+                        Check(!strip.InTray && strip.Right==original);
+                    }
+                    else
+                    {
+                        Check(tray.Menu.Light);
+                        mouseUp.Invoke(strip,new object[]{new MouseEventArgs(MouseButtons.Right,1,25,20,0)});
+                        tray.Menu.Items[0].Select();
+                        CheckMotion(tray.Menu,true);
+                        using(var menu=tray.Menu.SurfaceLayer.Render())
+                        {
+                            Check(menu.GetPixel(10,menu.Height-12).R>220);
+                            menu.Save("PopupLight.png");
+                        }
+                        tray.Menu.Close(ToolStripDropDownCloseReason.Keyboard);
+                        CheckMotion(tray.Menu,false);
+                    }
+                    tray.Window.Theme.PerformClick();
+                    Check(tray.Window.Light==(pass==0));
+                }
+                Press(tray.Window.Panel,267,331);
+                Check(IsInline(strip) && tray.Inline);
+                CheckOrder(strip);
+                tray.Apply(new[]{new Reading(84,false),new Reading(12,false)},DateTime.Now);
+                using(var b=new Bitmap(strip.Width+40,strip.Height*4))
+                using(var g=Graphics.FromImage(b))
+                {
+                    for(int i=0;i<4;i++)
+                    {
+                        if(i==3) tray.Apply(new[]{new Reading(100,false),new Reading(100,false)},DateTime.Now);
+                        g.FillRectangle(i==1?Brushes.WhiteSmoke:Brushes.Black,0,i*strip.Height,b.Width,strip.Height);
+                        if(i==2) g.FillRectangle(Brushes.White,0,i*strip.Height,strip.Width/2,strip.Height);
+                        using(var frame=strip.DrawStrip(false,i==1 || i==2,i==1))
+                        {
+                            g.DrawImageUnscaled(frame,0,i*strip.Height);
+                            for(int y=0;y<frame.Height;y++) Check(frame.GetPixel(frame.Width-3,y).A<=24);
+                        }
+                    }
+                    b.Save("Icons.png");
+                }
+                using(var b=new Bitmap(strip.Width,strip.Height*3))
+                using(var g=Graphics.FromImage(b))
+                {
+                    for(int i=1;i<=3;i++)
+                    {
+                        tray.Apply(new[]{new Reading(84,(i&1)!=0),new Reading(10,(i&2)!=0)},DateTime.Now);
+                        Check(tray.IsCharging(0)==((i&1)!=0) && tray.IsCharging(1)==((i&2)!=0));
+                        Check(tray.Summary().Contains("заряжается"));
+                        g.FillRectangle(i==2?Brushes.WhiteSmoke:Brushes.Black,0,(i-1)*strip.Height,b.Width,strip.Height);
+                        using(var frame=strip.DrawStrip(false,i==2))
+                        {
+                            g.DrawImageUnscaled(frame,0,(i-1)*strip.Height);
+                            for(int x=0;x<frame.Width;x++) for(int y=0;y<frame.Height;y++)
+                            {
+                                var px=frame.GetPixel(x,y);
+                                Check(px.R==px.G && px.G==px.B);
+                            }
+                        }
+                    }
+                    b.Save("Charging.png");
+                }
+                tray.Apply(new Reading[2],DateTime.Now.AddSeconds(35));
+                Check(!tray.IsCharging(0) && !tray.IsCharging(1) && !tray.Summary().Contains("заряжается"));
+                tray.Window.Minimize.PerformClick();
+                Application.DoEvents();
+                Check(tray.Window.WindowState==FormWindowState.Minimized);
+                tray.Menu.Items[0].PerformClick();
+                Check(tray.Window.WindowState==FormWindowState.Normal);
+                var s=tray.Window.Toggles;
+                for(int n=0;n<3;n++)
+                {
+                    s[0].Checked=false;
+                    s[1].Checked=false;
+                    s[0].Checked=true;
+                    s[1].Checked=true;
+                    Application.DoEvents();
+                    Check(tray.Mask==3 && IsInline(strip));
+                }
+                CheckOrder(strip);
+                s[0].Checked=false; Check(tray.Mask==2 && !strip.Tip.Contains("MCHOSE"));
+                s[1].Checked=false; Check(tray.Mask==0 && strip.Visible);
+                Check(strip.Tip=="Volty • Настройки");
+                s[0].Checked=true; Check(tray.Mask==1 && strip.Tip.Contains("MCHOSE") && !strip.Tip.Contains("Type 84"));
+                tray.Window.Placement.Checked=false;
+                tray.Window.CloseButton.PerformClick();
+                Check(tray.Window.IsDisposed);
+                until=DateTime.Now.AddSeconds(6);
+                while(tray.Busy && DateTime.Now<until) { Application.DoEvents(); Thread.Sleep(20); }
+                Check(!tray.Busy);
+                Check(strip.Visible);
+                tray.Apply(new[]{new Reading(84,false),new Reading(12,false)},DateTime.Now);
+                tray.Apply(new Reading[2],DateTime.Now.AddSeconds(30));
+                Check(tray.Stale[0] && tray.Last[0].Level==84 && strip.Tip.Contains("на "));
+                tray.Apply(new Reading[2],DateTime.Now.AddMinutes(6));
+                Check(tray.Last[0]==null && tray.Last[1]==null);
+            }
+            using(var tray=new Tray(file)) Check(tray.Mask==1 && !tray.Inline && !tray.Strip.Tip.Contains("Type 84"));
+            Console.WriteLine("Tray right edge before/after "+original+" / "+TrayEdge());
+            Check(TrayEdge()==original);
+            Console.WriteLine("Tray and persistence tests passed");
+        }
+        finally
+        {
+            if(File.Exists(file)) File.Delete(file);
+            string position=Path.ChangeExtension(file,"position");
+            if(File.Exists(position)) File.Delete(position);
+            string theme=Path.ChangeExtension(file,"theme");
+            if(File.Exists(theme)) File.Delete(theme);
+        }
+    }
+}
