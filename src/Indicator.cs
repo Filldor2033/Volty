@@ -94,6 +94,13 @@ internal sealed class Indicator : Form
     // querying the shell, which can still be in the middle of changing z-order.
     void ShellEvent(IntPtr hook,uint type,IntPtr window,int obj,int child,uint thread,uint time)
     {
+        if(!closing && IsHandleCreated && hook==barHook && obj==0 && slots.IsTip(window) &&
+           (type==0x8002 || type==0x8003))
+        {
+            // Handle an inter-cell hide before queued painting or HID updates.
+            TrackShellTip();
+            return;
+        }
         if(closing || !IsHandleCreated || pendingVisibility) return;
         if(hook!=foregroundHook && (obj!=0 || (window!=watchedBar && window!=watchedTray))) return;
         pendingVisibility=true;
@@ -104,6 +111,12 @@ internal sealed class Indicator : Form
             transition.Interval=15;
             SyncVisibility();
         });
+    }
+
+    void TrackShellTip(int notifiedId=0)
+    {
+        if(!closing && !aligning && Visible && InTray && !captureActive && !owner.Menu.Visible)
+            slots.TrackTip(Cursor.Position,Environment.TickCount,notifiedId);
     }
 
 #if UI_PREVIEW
@@ -180,8 +193,7 @@ internal sealed class Indicator : Form
         }
         if(Visible)
         {
-            if(!hover && GetAncestor(WindowFromPoint(new Point(Left+2,Top+Height/2)),2)==watchedBar)
-                SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,0x13);
+            if(!hover) RestoreStripOrder();
             return;
         }
         if(compact.Visible) return;
@@ -195,7 +207,19 @@ internal sealed class Indicator : Form
         hover=false;
         Show();
         PaintLayer();
+        RestoreStripOrder();
         recheck=DateTime.MinValue;
+    }
+
+    // The original strip only counted pointer events on its own surface as
+    // hover. A backing button must not prevent the strip from coming to the
+    // front after Explorer finishes its Start animation.
+    void RestoreStripOrder()
+    {
+        if(!Visible || closing || captureActive || owner.Menu.Visible) return;
+        var top=WindowFromPoint(new Point(Left+2,Top+Height/2));
+        if(top!=Handle && watchedBar!=IntPtr.Zero && GetAncestor(top,2)==watchedBar)
+            SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,0x13);
     }
     protected override void WndProc(ref Message m)
     {
@@ -215,6 +239,7 @@ internal sealed class Indicator : Form
                     if(offset>=0)
                     {
                         lastShellMove=Environment.TickCount;
+                        if(offset!=shellHighlight.Left-Px(1)) TrackShellTip(m.WParam.ToInt32());
                         SetHover(true,HighlightAt(offset,Width,Height,slots.CellWidth,Px(1)));
                         hint.Hide();
                     }
@@ -244,6 +269,7 @@ internal sealed class Indicator : Form
         {
             hover=false;
             shellHighlight=Rectangle.Empty;
+            slots.EndHover();
             hint.Hide();
         }
     }
@@ -260,6 +286,8 @@ internal sealed class Indicator : Form
         IntPtr hit=inside?WindowFromPoint(p):IntPtr.Zero;
         bool shell=inside && InTray && GetAncestor(hit,2)==watchedBar;
         inside=inside && (hit==Handle || shell);
+        if(shell) slots.TrackTip(p,now);
+        else slots.EndHover();
         if(shell && !shellHighlight.IsEmpty && unchecked(now-lastShellMove)<60) return;
         SetHover(inside,shell ? HighlightAt(p.X-Left,Width,Height,slots.CellWidth,Px(1)) : Rectangle.Empty);
         if(inside && !shell) hint.Update(this,p,now,tip,scale);
@@ -283,6 +311,7 @@ internal sealed class Indicator : Form
     void ShowMenu(Point p)
     {
         if(closing || owner.Menu.Visible) return;
+        slots.EndHover();
         hint.Hide();
         SetForegroundWindow(Handle);
         var screen=Screen.FromPoint(p).Bounds;
@@ -488,9 +517,7 @@ internal sealed class Indicator : Form
         if(show) Show();
         if(show || changed) PaintLayer();
         if((show || sample) && Visible && !hover && SampleBackground()) PaintLayer();
-        if(Visible && !hover && !owner.Menu.Visible &&
-            GetAncestor(WindowFromPoint(new Point(target.Left+2,target.Top+target.Height/2)),2)==bar)
-            SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,0x13);
+        RestoreStripOrder();
     }
     int ValueWidth(int index)
     {

@@ -178,6 +178,41 @@ class Tests
         Check(GetWindowRect(FindWindowEx(FindWindow("Shell_TrayWnd",null),IntPtr.Zero,"TrayNotifyWnd",null),out r));
         return r.Width; // native RECT right
     }
+    static void CheckTipTransition()
+    {
+        var state=new TipTransition();
+        Check(!state.Resume(1,0,false) && !state.Resume(2,180,false));
+        Check(!state.Resume(2,700,true));
+        Check(!state.Resume(2,720,false)); // no restart on ordinary dismissal
+        Check(state.Resume(3,730,false));
+        state.Requested(3,730);
+        Check(!state.Resume(3,750,false));
+        Check(!state.Resume(3,780,true));
+        Check(!state.Resume(4,790,true) && !state.Resume(4,795,true) && state.Resume(4,797,false));
+        state.Requested(4,797);
+        Check(!state.Resume(4,799,true) && state.Resume(3,802,false));
+        state.Reset();
+        Check(!state.Resume(1,800,false));
+        Check(!state.Resume(1,1300,true) && state.Resume(0,1600,false));
+        state.Reset();
+        for(int t=0;t<420;t+=10) Check(!state.Resume(t/10%5,t,false));
+        Check(state.Resume(2,420,false));
+        state.Requested(2,420);
+        Check(!state.Resume(2,430,false) && state.Resume(2,455,false));
+        state.Requested(2,455);
+        Check(!state.Resume(2,520,false));
+        state.Reset();
+        Check(!state.Resume(4,550,false)); // leaving the whole strip re-arms the delay
+        Check(!state.Resume(4,970,true));
+        foreach(int id in new[]{3,2,1,0,1,2,3,4})
+        {
+            Check(state.Resume(id,980,false));
+            state.Requested(id,980);
+            Check(!state.Resume(id,981,true));
+        }
+        Console.WriteLine("Shell tooltip transitions passed");
+    }
+
     static void CheckShellHighlight()
     {
         foreach(int count in new[]{2,3,5})
@@ -330,6 +365,7 @@ class Tests
     static void RunTests(string[] args)
     {
         Tray.SetProcessDPIAware();
+        CheckTipTransition();
         CheckShellHighlight();
         CheckWindowsBatteries();
         CheckUsb();

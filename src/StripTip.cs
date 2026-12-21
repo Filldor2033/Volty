@@ -6,6 +6,7 @@ using System.Windows.Forms;
 // a boundary between Explorer's reserved icons cannot restart the delay.
 internal sealed class StripTip : Form
 {
+    internal const int Delay=420;
     Rectangle anchor;
     string summary;
     int entered,pad;
@@ -43,7 +44,7 @@ internal sealed class StripTip : Form
         var bounds=owner.Bounds;
         if(!bounds.Contains(cursor)) { Hide(); return; }
         if(!tracking) { entered=now; tracking=true; }
-        if(unchecked(now-entered)<420 || (Visible && bounds==anchor && summary==text)) return;
+        if(unchecked(now-entered)<Delay || (Visible && bounds==anchor && summary==text)) return;
         anchor=bounds;
         summary=text;
         AccessibleName=text;
