@@ -20,15 +20,14 @@ internal sealed class Indicator : Form
     bool pendingVisibility;
     int transitionStart;
     readonly StripTip hint=new StripTip();
+    readonly TrayHover surface;
+    DateTime nextSurface;
+    int surfaceWidth;
     IntPtr lastCover;
     bool captureActive;
     readonly NotifyIcon compact;
     readonly Icon mark;
     bool hover,light,keysLight,mouseLight,aligning,realign,closing;
-    Rectangle shellHighlight;
-    int lastShellMove;
-    readonly System.Collections.Generic.Dictionary<Rectangle,Bitmap> hotFrames=
-        new System.Collections.Generic.Dictionary<Rectangle,Bitmap>();
     float scale=1;
     Rectangle lastTray, lastArea;
     DateTime recheck;
@@ -49,6 +48,7 @@ internal sealed class Indicator : Form
     internal Indicator(Tray tray)
     {
         owner=tray;
+        surface=new TrayHover();
         FormBorderStyle=FormBorderStyle.None;
         ShowInTaskbar=false;
         StartPosition=FormStartPosition.Manual;
@@ -63,11 +63,7 @@ internal sealed class Indicator : Form
         foregroundHook=SetWinEventHook(Foreground,Foreground,IntPtr.Zero,onShellEvent,0,0,SkipOwnProcess);
         transition.Tick+=delegate {
             SyncVisibility();
-            if(!closing && !aligning && Visible)
-            {
-                UpdateHover(Cursor.Position,Environment.TickCount);
-                if(InTray && !hover && !captureActive && !owner.Menu.Visible) PrepareNextFrame();
-            }
+            if(!closing && !aligning && Visible) UpdateHover(Cursor.Position,Environment.TickCount);
             if(transition.Interval==15 && unchecked(Environment.TickCount-transitionStart)>=500)
                 transition.Interval=50;
         };
@@ -94,13 +90,6 @@ internal sealed class Indicator : Form
     // querying the shell, which can still be in the middle of changing z-order.
     void ShellEvent(IntPtr hook,uint type,IntPtr window,int obj,int child,uint thread,uint time)
     {
-        if(!closing && IsHandleCreated && hook==barHook && obj==0 && slots.IsTip(window) &&
-           (type==0x8002 || type==0x8003))
-        {
-            // Handle an inter-cell hide before queued painting or HID updates.
-            TrackShellTip();
-            return;
-        }
         if(closing || !IsHandleCreated || pendingVisibility) return;
         if(hook!=foregroundHook && (obj!=0 || (window!=watchedBar && window!=watchedTray))) return;
         pendingVisibility=true;
@@ -113,17 +102,12 @@ internal sealed class Indicator : Form
         });
     }
 
-    void TrackShellTip(int notifiedId=0)
-    {
-        if(!closing && !aligning && Visible && InTray && !captureActive && !owner.Menu.Visible)
-            slots.TrackTip(Cursor.Position,Environment.TickCount,notifiedId);
-    }
-
 #if UI_PREVIEW
     internal bool PreviewCovered;
     internal bool PreviewCapture;
     internal IntPtr PreviewTip { get {return hint.PreviewHandle;} }
-    internal Rectangle PreviewHighlight { get {return shellHighlight;} }
+    internal IntPtr PreviewSurface { get {return surface.Handle;} }
+    internal bool PreviewHover { get {return hover;} }
 #endif
     // Both clipping and Print Screen temporarily cover the taskbar. Freeze
     // the frame underneath, including an already open tip, until they leave.
@@ -210,10 +194,6 @@ internal sealed class Indicator : Form
         RestoreStripOrder();
         recheck=DateTime.MinValue;
     }
-
-    // The original strip only counted pointer events on its own surface as
-    // hover. A backing button must not prevent the strip from coming to the
-    // front after Explorer finishes its Start animation.
     void RestoreStripOrder()
     {
         if(!Visible || closing || captureActive || owner.Menu.Visible) return;
@@ -226,25 +206,9 @@ internal sealed class Indicator : Form
         const int DeviceChange=0x0219, DevNodesChanged=7;
         if(m.Msg==TrayCell.Callback)
         {
-            const int RightButtonUp=0x205, MouseMove=0x200;
-            if(!closing && slots!=null && slots.ContainsId(m.WParam.ToInt64()))
-            {
-                if(m.LParam==new IntPtr(RightButtonUp)) ShowMenu(Cursor.Position);
-                else if(m.LParam==new IntPtr(MouseMove) && !aligning && Visible && InTray &&
-                        !captureActive && !owner.Menu.Visible)
-                {
-                    // The pointer can already be in the next cell when this
-                    // message arrives. Match the button Explorer just painted.
-                    int offset=slots.CellOffset(m.WParam.ToInt32());
-                    if(offset>=0)
-                    {
-                        lastShellMove=Environment.TickCount;
-                        if(offset!=shellHighlight.Left-Px(1)) TrackShellTip(m.WParam.ToInt32());
-                        SetHover(true,HighlightAt(offset,Width,Height,slots.CellWidth,Px(1)));
-                        hint.Hide();
-                    }
-                }
-            }
+            const int RightButtonUp=0x205;
+            if(!closing && !InTray && slots!=null && slots.ContainsId(m.WParam.ToInt64()) &&
+               m.LParam==new IntPtr(RightButtonUp)) ShowMenu(Cursor.Position);
             return;
         }
         if(m.Msg==DeviceChange && m.WParam==new IntPtr(DevNodesChanged) && !closing && owner!=null)
@@ -268,39 +232,22 @@ internal sealed class Indicator : Form
         if(!Visible && !closing)
         {
             hover=false;
-            shellHighlight=Rectangle.Empty;
-            slots.EndHover();
             hint.Hide();
         }
-    }
-    internal static Rectangle HighlightAt(int x,int width,int height,int cell,int margin)
-    {
-        if(x<0 || x>=width || cell<=2*margin || width%cell!=0) return Rectangle.Empty;
-        return new Rectangle(x/cell*cell+margin,0,cell-2*margin,height);
     }
     internal void UpdateHover(Point p,int now)
     {
         if(captureActive) return;
         if(!Visible || owner.Menu.Visible) { hint.Hide(); return; }
-        bool inside=Bounds.Contains(p);
-        IntPtr hit=inside?WindowFromPoint(p):IntPtr.Zero;
-        bool shell=inside && InTray && GetAncestor(hit,2)==watchedBar;
-        inside=inside && (hit==Handle || shell);
-        if(shell) slots.TrackTip(p,now);
-        else slots.EndHover();
-        if(shell && !shellHighlight.IsEmpty && unchecked(now-lastShellMove)<60) return;
-        SetHover(inside,shell ? HighlightAt(p.X-Left,Width,Height,slots.CellWidth,Px(1)) : Rectangle.Empty);
-        if(inside && !shell) hint.Update(this,p,now,tip,scale);
-        else hint.Hide();
+        HoverTarget(p,now,Bounds.Contains(p)?WindowFromPoint(p):IntPtr.Zero);
     }
-    void SetHover(bool inside,Rectangle highlight)
+    internal void HoverTarget(Point p,int now,IntPtr hit)
     {
-        if(hover!=inside || shellHighlight!=highlight)
-        {
-            hover=inside;
-            shellHighlight=highlight;
-            PaintLayer(true);
-        }
+        bool shell=InTray && hit!=IntPtr.Zero && GetAncestor(hit,2)==watchedBar;
+        bool inside=Bounds.Contains(p) && (hit==Handle || shell);
+        if(hover!=inside) { hover=inside; PaintLayer(); }
+        if(inside && hit==Handle) hint.Update(this,p,now,tip,scale);
+        else hint.Hide();
     }
     protected override void OnMouseUp(MouseEventArgs e)
     {
@@ -311,7 +258,6 @@ internal sealed class Indicator : Form
     void ShowMenu(Point p)
     {
         if(closing || owner.Menu.Visible) return;
-        slots.EndHover();
         hint.Hide();
         SetForegroundWindow(Handle);
         var screen=Screen.FromPoint(p).Bounds;
@@ -321,6 +267,7 @@ internal sealed class Indicator : Form
     internal void UpdateValues()
     {
         if(closing || IsDisposed) return;
+        if(!owner.Inline || surfaceWidth!=LogicalWidth) surface.Clear();
         string value=owner.Summary();
         if(tip!=value)
         {
@@ -430,7 +377,7 @@ internal sealed class Indicator : Form
     void AlignCore(bool changed)
     {
         if(changed) readyTarget=Rectangle.Empty;
-        if(!owner.Inline) { if(InTray || slots.Overflow) slots.Clear(); InTray=BeforeArrow=false; nextAttempt=DateTime.MinValue; }
+        if(!owner.Inline) { surface.Clear(); if(InTray || slots.Overflow) slots.Clear(); InTray=BeforeArrow=false; nextAttempt=DateTime.MinValue; }
         if(owner.Inline && shiftedTray!=IntPtr.Zero) RestorePosition();
         IntPtr bar=FindWindow("Shell_TrayWnd",null);
         IntPtr tray=Child(bar,"TrayNotifyWnd");
@@ -438,14 +385,14 @@ internal sealed class Indicator : Form
         if(bar==IntPtr.Zero || !GetWindowRect(bar,out a) || !GetWindowRect(tray,out b) ||
             a.Value.Width<=a.Value.Height || b.l-a.l<160)
         {
-            RestorePosition(); slots.Clear(); InTray=false; Hide(); compact.Visible=true; return;
+            surface.Clear(); RestorePosition(); slots.Clear(); InTray=false; Hide(); compact.Visible=true; return;
         }
         var area=a.Value;
         var bounds=b.Value;
         WatchPanel(bar,tray);
         if(!IsWindowVisible(bar) || !Screen.FromHandle(bar).Bounds.Contains(new Point(bounds.Left+2,area.Top+area.Height/2)))
         {
-            Hide(); return;
+            surface.Clear(); Hide(); return;
         }
         bool covered=IsCovered(bar,area,bounds);
         if(captureActive) return;
@@ -454,6 +401,7 @@ internal sealed class Indicator : Form
         // the bar. Windows can then restore their individual visibility.
         if(covered && !owner.Inline) return;
         bool sample=changed || DateTime.UtcNow>=recheck || bounds!=lastTray || area!=lastArea;
+        if(bounds!=lastTray || area!=lastArea) surface.Clear();
         if(sample)
         {
             bool oldLight=light;
@@ -486,6 +434,7 @@ internal sealed class Indicator : Form
             }
             else
             {
+                surface.Clear();
                 if(!slots.Overflow) slots.Clear();
                 nextAttempt=DateTime.UtcNow.AddMilliseconds(slots.Overflow?600:2000);
                 InTray=false;
@@ -507,6 +456,24 @@ internal sealed class Indicator : Form
             }
             target=new Rectangle((owner.Inline?bounds.Left:area.Right)-w,area.Top,w,area.Height);
         }
+        // Establish the shared target when the pins are laid out. Do not
+        // create windows during a transition into full-screen Start.
+        if(InTray)
+        {
+            if(!slots.Covers(target)) surface.Clear();
+            else if(!surface.Fits(tray,target))
+            {
+                surface.Clear();
+                if(target!=readyTarget || DateTime.UtcNow>=nextSurface)
+                {
+                    nextSurface=DateTime.UtcNow.AddSeconds(3);
+                    surface.Attach(tray,target);
+                    surfaceWidth=LogicalWidth;
+                }
+            }
+            slots.SetMuted(surface.Handle==IntPtr.Zero);
+        }
+        else slots.SetMuted(false);
         compact.Visible=false;
         readyArea=area;
         readyTray=GetWindowRect(tray,out b)?b.Value:bounds;
@@ -572,25 +539,13 @@ internal sealed class Indicator : Form
         finally { ReleaseDC(IntPtr.Zero,dc); }
     }
 
-    internal static void PaintShellHover(Graphics g,Rectangle native,bool lightTheme)
-    {
-        // Explorer already tints the hovered button by about 10%.
-        // Match that tint elsewhere and leave the glyphs untouched.
-        Color tint=lightTheme?Color.Black:Color.White;
-        g.Clear(Color.FromArgb(26,tint));
-        g.CompositingMode=CompositingMode.SourceCopy;
-        using(var brush=new SolidBrush(Color.FromArgb(1,tint))) g.FillRectangle(brush,native);
-        g.CompositingMode=CompositingMode.SourceOver;
-    }
-
-    internal Bitmap DrawStrip(bool hot,bool onLight,bool? mouseOnLight=null,Rectangle native=default(Rectangle))
+    internal Bitmap DrawStrip(bool hot,bool onLight,bool? mouseOnLight=null)
     {
         var result=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
         using(var g=Graphics.FromImage(result))
         {
             // Alpha 1 keeps the gaps clickable without a visible background.
-            if(hot && !native.IsEmpty) PaintShellHover(g,native,light);
-            else g.Clear(Color.FromArgb(hot?22:1,onLight?Color.Black:Color.White));
+            g.Clear(Color.FromArgb(hot?22:1,onLight?Color.Black:Color.White));
             g.SmoothingMode=SmoothingMode.AntiAlias;
             g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
             g.ScaleTransform(scale,scale);
@@ -601,42 +556,14 @@ internal sealed class Indicator : Form
     }
 
     string drawnTip;
-    // Warm one frame per idle tick, outside the time-critical taskbar show path.
-    void PrepareNextFrame()
-    {
-        int cell=slots.CellWidth;
-        if(cell<=0 || hotFrames.Count>=Width/cell) return;
-        for(int x=0;x<Width;x+=cell)
-        {
-            var area=HighlightAt(x,Width,Height,cell,Px(1));
-            if(area.IsEmpty || hotFrames.ContainsKey(area)) continue;
-            hotFrames[area]=DrawStrip(true,keysLight,mouseLight,area);
-            break;
-        }
-    }
-    void ClearFrames()
-    {
-        foreach(var frame in hotFrames.Values) frame.Dispose();
-        hotFrames.Clear();
-    }
-    void PaintLayer(bool hoverOnly=false)
+    void PaintLayer()
     {
         if(closing || !Visible || IsDisposed) return;
-        if(!hoverOnly) ClearFrames();
-        Bitmap image;
-        if(hover && !shellHighlight.IsEmpty)
+        using(var image=DrawStrip(hover,keysLight,mouseLight))
         {
-            if(!hotFrames.TryGetValue(shellHighlight,out image))
-                hotFrames[shellHighlight]=image=DrawStrip(true,keysLight,mouseLight,shellHighlight);
-            UploadFrame(image);
-            return;
+            if(WindowSurface.Upload(Handle,image,Location,255)) drawnTip=tip;
+            else { surface.Clear(); slots.Clear(); InTray=false; RestorePosition(); Hide(); compact.Visible=true; }
         }
-        using(image=DrawStrip(hover,keysLight,mouseLight)) UploadFrame(image);
-    }
-    void UploadFrame(Bitmap image)
-    {
-        if(WindowSurface.Upload(Handle,image,Location,255)) drawnTip=tip;
-        else { slots.Clear(); InTray=false; RestorePosition(); Hide(); compact.Visible=true; }
     }
     protected override void Dispose(bool disposing)
     {
@@ -647,7 +574,7 @@ internal sealed class Indicator : Form
             if(barHook!=IntPtr.Zero) UnhookWinEvent(barHook);
             transition.Dispose();
             follow.Dispose();
-            ClearFrames();
+            surface.Clear();
             slots.Dispose();
             RestorePosition();
             hint.Dispose();

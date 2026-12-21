@@ -10,15 +10,13 @@ using Accessibility;
 internal sealed class TraySlots : IDisposable
 {
     const int TB_BUTTONCOUNT=0x418, TB_MOVEBUTTON=0x452;
-    const int TB_GETTOOLTIPS=0x423, TB_GETHOTITEM=0x447, TTM_POPUP=0x422;
-    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
-    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point pt);
     [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr w,uint id,ref Guid iid,[MarshalAs(UnmanagedType.Interface)] out IAccessible acc);
     [DllImport("user32.dll")] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr w,int msg,IntPtr wp,IntPtr lp,int flags,int time,out IntPtr result);
     [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
     readonly List<TrayCell> slots=new List<TrayCell>();
     string tip=Tray.AppName;
+    bool muted;
     readonly Icon empty;
     readonly Control owner;
     readonly Icon mark;
@@ -30,43 +28,16 @@ internal sealed class TraySlots : IDisposable
     int lastAnchor=-1;
     internal bool BeforeMic {get; private set;}
     internal bool ContainsId(long id) { return id>0 && id<=slots.Count; }
-    internal int CellWidth {get {return slots.Count==0 ? 0 : last.Width/slots.Count;}}
-    Rectangle[] byId=new Rectangle[0];
-    int[] buttonById=new int[0];
-    IntPtr nativeTip;
-    readonly TipTransition transition=new TipTransition();
-    internal bool IsTip(IntPtr h) {return h!=IntPtr.Zero && h==nativeTip;}
-    internal void EndHover() {transition.Reset();}
-
-    // Keep a single dwell timer across all of our cells. Never change
-    // Explorer's tooltip delays or change anything on a neighbouring icon.
-    internal void TrackTip(Point point,int now,int notifiedId=0)
+    internal bool Covers(Rectangle area)
     {
-        if(nativeTip==IntPtr.Zero || Overflow || !last.Contains(point) || WindowFromPoint(point)!=lastToolbar)
-        {
-            EndHover();
-            return;
-        }
-        int i=0;
-        while(i<byId.Length && !byId[i].Contains(point)) i++;
-        if(i>=byId.Length || i>=buttonById.Length || i>=slots.Count) {EndHover();return;}
-        bool fromPin=notifiedId==i+1;
-        if(!transition.Resume(i,now,IsWindowVisible(nativeTip))) return;
-        // Confirm both the real pin and the current hot button. A taskbar
-        // layout change, pointer exit or stale notification cancels the request.
-        IntPtr hot,unused;
-        if(buttonById[i]<0 || (!fromPin && slots[i].Location()!=byId[i])) return;
-        if(!fromPin && (SendMessageTimeout(lastToolbar,TB_GETHOTITEM,IntPtr.Zero,IntPtr.Zero,2,10,out hot)==IntPtr.Zero ||
-                         hot.ToInt64()!=buttonById[i])) return;
-        Point current=Cursor.Position;
-        if(!byId[i].Contains(current) || WindowFromPoint(current)!=lastToolbar ||
-           IsWindowVisible(nativeTip)) return;
-        transition.Requested(i,now);
-        SendMessageTimeout(nativeTip,TTM_POPUP,IntPtr.Zero,IntPtr.Zero,2,12,out unused);
-    }
-    internal int CellOffset(int id)
-    {
-        return id>0 && id<=byId.Length && last.Contains(byId[id-1]) ? byId[id-1].Left-last.Left : -1;
+        if(Overflow || area!=last || slots.Count==0) return false;
+        int width=area.Width/slots.Count;
+        if(width*slots.Count!=area.Width) return false;
+        var cells=new HashSet<Rectangle>();
+        foreach(var slot in slots) cells.Add(slot.Location());
+        for(int i=0;i<slots.Count;i++)
+            if(!cells.Contains(new Rectangle(area.Left+i*width,area.Top,width,area.Height))) return false;
+        return true;
     }
 
     internal TraySlots(Control control,Icon logo)
@@ -90,7 +61,15 @@ internal sealed class TraySlots : IDisposable
     {
         if(tip==value) return;
         tip=value;
-        foreach(var slot in slots.ToArray()) slot.SetTip(value);
+        if(!muted) foreach(var slot in slots.ToArray()) slot.SetTip(value);
+    }
+    // Explorer may temporarily refuse a new child during a Start transition.
+    // Don't expose a row of separate tooltips while waiting to reattach.
+    internal void SetMuted(bool value)
+    {
+        if(value==muted) return;
+        muted=value;
+        foreach(var slot in slots.ToArray()) slot.SetTip(muted?"":tip);
     }
 
     // Identify our pins by their shell rectangles, independent of the live
@@ -112,16 +91,13 @@ internal sealed class TraySlots : IDisposable
         }
         while(slots.Count<n)
         {
-            slots.Add(new TrayCell(owner,slots.Count,empty,tip));
+            slots.Add(new TrayCell(owner,slots.Count,empty,muted?"":tip));
         }
     }
     internal void Clear()
     {
         Resize(0);
-        byId=new Rectangle[0];
-        buttonById=new int[0];
-        nativeTip=IntPtr.Zero;
-        EndHover();
+        muted=false;
         last=Rectangle.Empty;
         refresh=DateTime.MinValue;
         BeforeMic=false;
@@ -140,11 +116,7 @@ internal sealed class TraySlots : IDisposable
         {
             foreach(var slot in slots) slot.Update(empty,true);
             lastToolbar=toolbar;
-            EndHover();
-            nativeTip=IntPtr.Zero;
         }
-        if(nativeTip==IntPtr.Zero || force)
-            SendMessageTimeout(toolbar,TB_GETTOOLTIPS,IntPtr.Zero,IntPtr.Zero,2,30,out nativeTip);
         int count=Message(toolbar,TB_BUTTONCOUNT);
         if(count<=0 || count>512) return false;
 
@@ -176,8 +148,8 @@ internal sealed class TraySlots : IDisposable
                 var rects=new Rectangle[n];
                 var own=new bool[n];
                 var visible=new List<int>();
-                var locations=slots.ConvertAll(slot=>slot.Location()).ToArray();
-                var cells=new HashSet<Rectangle>(locations);
+                var cells=new HashSet<Rectangle>();
+                foreach(var slot in slots) cells.Add(slot.Location());
                 for(int i=0;i<n;i++)
                 {
                     int x,y,w,h;
@@ -226,10 +198,7 @@ internal sealed class TraySlots : IDisposable
                     foreach(var slot in slots) slot.Update(empty,false);
                     Overflow=false;
                     BeforeMic=mic>=0;
-                    if(last!=line) EndHover();
                     result=last=line;
-                    byId=locations;
-                    buttonById=Array.ConvertAll(locations,r=>Array.IndexOf(rects,r));
                     previousCount=n;
                     refresh=DateTime.UtcNow.AddSeconds(2);
                     return true;
@@ -258,36 +227,4 @@ internal sealed class TraySlots : IDisposable
         return text.Contains("использ") || text.Contains("in use") || text.Contains("using") ? 2 : 1;
     }
     public void Dispose() { Clear(); empty.Dispose(); }
-}
-
-internal sealed class TipTransition
-{
-    int observed=-1,shown=-1,entered,changedAt,requestedAt,requests;
-    internal void Reset() { observed=shown=-1; requests=0; }
-    internal void Requested(int cell,int now)
-    {
-        if(observed==cell) { requests++; requestedAt=now; }
-    }
-
-    internal bool Resume(int cell,int now,bool visible)
-    {
-        if(observed<0) entered=now;
-        if(cell!=observed)
-        {
-            observed=cell;
-            changedAt=now;
-            requests=0;
-        }
-        if(visible)
-        {
-            // A move notification can precede the hide event for the old cell.
-            if(shown<0 || requests>0 || unchecked(now-changedAt)>=40) shown=cell;
-            return false;
-        }
-        if(shown<0 && unchecked(now-entered)<StripTip.Delay) return false;
-        if(shown==cell && unchecked(now-changedAt)>40) return false;
-        // A fast crossing can race the toolbar changing its active tool.
-        // Retry once if the first request did not produce a visible popup.
-        return requests==0 || (requests==1 && unchecked(now-requestedAt)>=32);
-    }
 }

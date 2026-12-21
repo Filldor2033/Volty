@@ -178,68 +178,33 @@ class Tests
         Check(GetWindowRect(FindWindowEx(FindWindow("Shell_TrayWnd",null),IntPtr.Zero,"TrayNotifyWnd",null),out r));
         return r.Width; // native RECT right
     }
-    static void CheckTipTransition()
+    [DllImport("user32.dll")] static extern IntPtr ChildWindowFromPointEx(IntPtr hwnd,Point p,uint flags);
+    [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr hwnd,ref Point p);
+    static void CheckTraySurface(Tray tray)
     {
-        var state=new TipTransition();
-        Check(!state.Resume(1,0,false) && !state.Resume(2,180,false));
-        Check(!state.Resume(2,700,true));
-        Check(!state.Resume(2,720,false)); // no restart on ordinary dismissal
-        Check(state.Resume(3,730,false));
-        state.Requested(3,730);
-        Check(!state.Resume(3,750,false));
-        Check(!state.Resume(3,780,true));
-        Check(!state.Resume(4,790,true) && !state.Resume(4,795,true) && state.Resume(4,797,false));
-        state.Requested(4,797);
-        Check(!state.Resume(4,799,true) && state.Resume(3,802,false));
-        state.Reset();
-        Check(!state.Resume(1,800,false));
-        Check(!state.Resume(1,1300,true) && state.Resume(0,1600,false));
-        state.Reset();
-        for(int t=0;t<420;t+=10) Check(!state.Resume(t/10%5,t,false));
-        Check(state.Resume(2,420,false));
-        state.Requested(2,420);
-        Check(!state.Resume(2,430,false) && state.Resume(2,455,false));
-        state.Requested(2,455);
-        Check(!state.Resume(2,520,false));
-        state.Reset();
-        Check(!state.Resume(4,550,false)); // leaving the whole strip re-arms the delay
-        Check(!state.Resume(4,970,true));
-        foreach(int id in new[]{3,2,1,0,1,2,3,4})
+        var strip=tray.Strip;
+        if(!strip.InTray) return;
+        var panel=FindWindowEx(FindWindow("Shell_TrayWnd",null),IntPtr.Zero,"TrayNotifyWnd",null);
+        IntPtr target=strip.PreviewSurface;
+        Check(target!=IntPtr.Zero && IsWindowVisible(target));
+        int y=strip.Top+strip.Height/2;
+        for(int x=strip.Left-1;x<=strip.Right;x++)
         {
-            Check(state.Resume(id,980,false));
-            state.Requested(id,980);
-            Check(!state.Resume(id,981,true));
+            var point=new Point(x,y);
+            var local=point;
+            Check(ScreenToClient(panel,ref local));
+            var hit=ChildWindowFromPointEx(panel,local,1);
+            bool inside=strip.Bounds.Contains(point);
+            Check((hit==target)==inside);
+            strip.HoverTarget(point,500+(x-strip.Left)*30,hit);
+            Check(strip.PreviewHover==inside && !IsWindowVisible(strip.PreviewTip));
         }
-        Console.WriteLine("Shell tooltip transitions passed");
-    }
-
-    static void CheckShellHighlight()
-    {
-        foreach(int count in new[]{2,3,5})
-        foreach(int cell in new[]{24,30,36,48})
-        foreach(bool light in new[]{false,true})
-        using(var image=new Bitmap(count*cell,40,System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
-        using(var g=Graphics.FromImage(image))
-        {
-            int margin=(int)Math.Round(cell/24.0);
-            for(int x=-1;x<=image.Width;x++)
-            {
-                var hot=Indicator.HighlightAt(x,image.Width,image.Height,cell,margin);
-                if(x<0 || x==image.Width) {Check(hot.IsEmpty);continue;}
-                Check(hot.Left==x-x%cell+margin && hot.Width==cell-2*margin);
-                if(x%cell!=0) continue;
-                Indicator.PaintShellHover(g,hot,light);
-                for(int p=0;p<image.Width;p++)
-                {
-                    var pixel=image.GetPixel(p,5);
-                    if(pixel.A!=(hot.Contains(p,5)?1:26) || Math.Abs(pixel.R-(light?0:255))>1)
-                        throw new Exception("Unexpected hover tint "+pixel+" at "+p+" inside "+hot+" light="+light);
-                    double alpha=1-(1-pixel.A/255.0)*(hot.Contains(p,5)?0.9:1);
-                    Check(Math.Abs(alpha-0.102)<0.003);
-                }
-            }
-        }
-        Console.WriteLine("Tray hover passed for 2, 3 and 5 cells at four scales in both themes");
+        foreach(int msg in new[]{0x200,0x202,0x203,0x205,0x7B})
+            SendMessage(target,msg,IntPtr.Zero,IntPtr.Zero);
+        foreach(int msg in new[]{0x200,0x202,0x203,0x205})
+            SendMessage(strip.Handle,TrayCell.Callback,(IntPtr)1,(IntPtr)msg);
+        Check(!tray.Menu.Visible && !IsWindowVisible(strip.PreviewTip));
+        Console.WriteLine("Shared shell hit area: {0}px, no tooltip or menu, neighbours excluded",strip.Width);
     }
     static void Check(bool success) { if (!success) throw new Exception("Test failed"); }
     static void CheckMotion(Popup menu,bool show)
@@ -365,8 +330,6 @@ class Tests
     static void RunTests(string[] args)
     {
         Tray.SetProcessDPIAware();
-        CheckTipTransition();
-        CheckShellHighlight();
         CheckWindowsBatteries();
         CheckUsb();
         string longName=new string('A',100);
@@ -457,24 +420,7 @@ class Tests
                 Check(strip.Text=="Volty" && tray.Menu.AccessibleName=="Volty");
                 Check(strip.Tip.StartsWith("Volty\nExample Keyboard") && strip.Tip.EndsWith("Example Mouse • 84%"));
                 Check(strip.Tip.Contains("12% • от батареи"));
-                if(strip.InTray)
-                {
-                    var highlights=new System.Collections.Generic.HashSet<Rectangle>();
-                    for(int i=1;i<=5;i++)
-                    {
-                        SendMessage(strip.Handle,TrayCell.Callback,(IntPtr)i,(IntPtr)0x200);
-                        if(!strip.PreviewHighlight.IsEmpty) highlights.Add(strip.PreviewHighlight);
-                    }
-                    if(strip.Width==120) Check(highlights.Count==5);
-                    foreach(var msg in new[]{0x202,0x203,0x200})
-                        SendMessage(strip.Handle,TrayCell.Callback,(IntPtr)1,(IntPtr)msg);
-                    Check(!tray.Menu.Visible && tray.Window==null);
-                    SendMessage(strip.Handle,TrayCell.Callback,(IntPtr)1,(IntPtr)0x205);
-                    Check(tray.Menu.Visible && tray.Menu.Items.Count==2);
-                    tray.Menu.Close();
-                    Check(!tray.Menu.Visible);
-                    Console.WriteLine("Shell right-click opened the menu, left clicks ignored");
-                }
+                CheckTraySurface(tray);
                 CheckSharedPopup(strip);
                 CheckShellTips(strip);
                 CheckVisibility(strip);

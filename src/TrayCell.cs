@@ -3,8 +3,8 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-// Explorer can receive hover before the overlay after Start opens.
-// Each backing icon therefore has the same useful tooltip as the overlay.
+// The notification icons reserve space. Inline input belongs to the strip,
+// while icons in the overflow area retain their own menu and accessible name.
 internal sealed class TrayCell : IDisposable
 {
     internal const int Callback=0x8000+73;
@@ -57,9 +57,6 @@ internal sealed class TrayCell : IDisposable
         data.guid=Guid.Empty;
 #endif
         identifier=new Identifier {size=Marshal.SizeOf(typeof(Identifier)),window=data.window,id=data.id,guid=data.guid};
-        // Full-screen Start can keep Explorer above normal topmost windows.
-        // Leave the native toolbar tooltip enabled for that case, and request
-        // mouse notifications so the same context menu works on either layer.
         registered=Shell_NotifyIcon(Add,ref data);
     }
     internal Rectangle Location()
