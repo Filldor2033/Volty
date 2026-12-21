@@ -1,0 +1,202 @@
+using System;
+using Microsoft.Win32;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using System.Runtime.InteropServices;
+using System.Reflection;
+
+[assembly: AssemblyTitle("Volty")]
+[assembly: AssemblyProduct("Volty")]
+[assembly: AssemblyDescription("MCHOSE K7 Ultra и Type 84 Magnetic Pro")]
+[assembly: AssemblyVersion("1.2.0.0")]
+
+internal sealed class Tray : ApplicationContext
+{
+    internal static readonly string[] Names={"MCHOSE K7 Ultra","Type 84 Magnetic Pro BL"};
+    internal readonly Reading[] Last=new Reading[2];
+    internal readonly bool[] Stale=new bool[2];
+    internal int Mask { get; private set; }
+    internal string ThemePath {get {return Path.ChangeExtension(file,"theme");}}
+    internal bool Busy { get; private set; }
+    internal DateTime CheckedAt { get; private set; }
+    readonly string file;
+    readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer();
+    internal readonly Popup Menu;
+    internal readonly Indicator Strip;
+    internal Settings Window;
+    bool closed;
+
+    internal Tray(string path)
+    {
+        file=path;
+        Mask=3;
+        try
+        {
+            int value;
+            if (File.Exists(file) && int.TryParse(File.ReadAllText(file),out value) && value>=0 && value<=3)
+                Mask=value;
+        }
+        catch (IOException) {}
+        catch (UnauthorizedAccessException) {}
+
+        Menu=new Popup(ShowSettings,ExitThread);
+        Strip=new Indicator(this);
+        Strip.UpdateValues();
+        timer.Interval=100;
+        timer.Tick+=delegate { Poll(); };
+        timer.Start();
+    }
+
+    void ShowSettings()
+    {
+        if (Window==null || Window.IsDisposed) Window=new Settings(this);
+        if (!Window.Visible) Window.Show();
+        if(Window.WindowState==FormWindowState.Minimized) Window.WindowState=FormWindowState.Normal;
+        Window.Activate();
+        Poll();
+    }
+
+    internal bool Save(int value)
+    {
+        try
+        {
+            File.WriteAllText(file,value.ToString());
+            Mask=value;
+            Strip.UpdateValues();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (!(ex is UnauthorizedAccessException || ex is IOException)) throw;
+            MessageBox.Show(Window,"Не удалось сохранить выбор в папке программы.\n"+ex.Message,
+                "Volty",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            return false;
+        }
+    }
+
+    internal string Summary()
+    {
+        if (Mask==0) return "Volty • Настройки";
+        string result="";
+        for(int i=1;i>=0;i--)
+        {
+            if ((Mask&(1<<i))==0) continue;
+            Reading r=Last[i];
+            string text=Names[i]+" • ";
+            if(r==null) text+=CheckedAt==DateTime.MinValue?"Проверяем…":"Нет данных";
+            else
+            {
+                text+=r.Level+"%";
+                if(Stale[i]) text+=" • на "+r.At.ToString("HH:mm");
+                else if(r.Charging) text+=" • заряжается";
+            }
+            if(result.Length>0) result+="\n";
+            result+=text;
+        }
+        return result;
+    }
+
+    internal void Apply(Reading[] sample, DateTime now)
+    {
+        CheckedAt=now;
+        for(int i=0;i<2;i++)
+        {
+            if (sample[i]!=null) Last[i]=sample[i];
+            else if (Last[i]!=null && (now-Last[i].At).TotalMinutes>=5) Last[i]=null;
+            Stale[i]=sample[i]==null;
+        }
+        Strip.UpdateValues();
+    }
+
+    internal async void Poll()
+    {
+        if(Busy || closed) return;
+        timer.Stop();
+        Busy=true;
+        if(Window!=null && !Window.IsDisposed) Window.UpdateState();
+        var sample=await Task.Run(() => Batteries.Scan());
+        if(closed) return;
+        Apply(sample,DateTime.Now);
+        Busy=false;
+        if(Window!=null && !Window.IsDisposed) Window.UpdateState();
+        timer.Interval=Stale[0] || Stale[1] ? 10000 : 30000;
+        timer.Start();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !closed)
+        {
+            closed=true;
+            timer.Dispose();
+            if(Window!=null && !Window.IsDisposed) Window.Dispose();
+            Strip.Dispose();
+            Menu.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    [DllImport("user32.dll")] internal static extern bool SetProcessDPIAware();
+    [STAThread]
+    static void Main()
+    {
+        bool first;
+        using (var guard=new Mutex(true,@"Local\Volty",out first))
+        {
+            if(!first) return;
+            SetProcessDPIAware();
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Startup.Initialize();
+            using(var tray=new Tray(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"devices.ini")))
+                Application.Run(tray);
+        }
+    }
+}
+
+internal static class Startup
+{
+    const string Name="Volty";
+    const string Run=@"Software\Microsoft\Windows\CurrentVersion\Run";
+    const string State=@"Software\Volty";
+    static string Command { get {return "\""+Application.ExecutablePath+"\"";} }
+    internal static bool Enabled
+    {
+        get
+        {
+            using(var key=Registry.CurrentUser.OpenSubKey(Run))
+                return key!=null && string.Equals(key.GetValue(Name) as string,Command,StringComparison.OrdinalIgnoreCase);
+        }
+    }
+    internal static void Initialize()
+    {
+        try
+        {
+            using(var key=Registry.CurrentUser.OpenSubKey(State))
+                if(key!=null && key.GetValue("Initialized")!=null) return;
+            Set(true);
+        }
+        catch(UnauthorizedAccessException) {}
+        catch(System.Security.SecurityException) {}
+        catch(IOException) {}
+    }
+    internal static bool Set(bool enable)
+    {
+        try
+        {
+            using(var run=Registry.CurrentUser.CreateSubKey(Run))
+            {
+                if(enable) run.SetValue(Name,Command,RegistryValueKind.String);
+                else run.DeleteValue(Name,false);
+            }
+            using(var state=Registry.CurrentUser.CreateSubKey(State))
+                state.SetValue("Initialized",1,RegistryValueKind.DWord);
+            return Enabled==enable;
+        }
+        catch(UnauthorizedAccessException) { return false; }
+        catch(System.Security.SecurityException) { return false; }
+        catch(IOException) { return false; }
+    }
+}
