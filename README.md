@@ -109,3 +109,25 @@ Volty читает свойства устройств в Windows и опраш�
 ## Благодарности
 
 При реализации опроса устройств помогли описание [протокола MCHOSE](https://github.com/alexfrih/mchose-linux/blob/main/PROTOCOL.md) и обсуждение [команд Sonix в FerrisPulse](https://github.com/Ferris-echo/FerrisPulse/issues/28).
+
+---
+
+## 📄 Лицензия
+
+<div align="center">
+
+Volty распространяется под лицензией [**GPL-3.0**](LICENSE).
+
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue?style=for-the-badge&logo=gnu&logoColor=white)](https://www.gnu.org/licenses/gpl-3.0)
+
+<sub>Volty — независимая утилита для Windows.</sub>
+
+</div>
+
+---
+
+<div align="center">
+
+### ⭐ Если вам понравился проект, поставьте звёздочку на GitHub!
+
+</div>
